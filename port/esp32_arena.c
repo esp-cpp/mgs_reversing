@@ -7,7 +7,12 @@
  * of absolute pointers into these buffers and loads only while they sit at
  * the same addresses, and MGS launched again from the launcher normally
  * gets the same block back. The launcher releases it before it starts any
- * other cart (Mgs_ArenaRelease), since Jedi Knight needs the room. */
+ * other cart (Mgs_ArenaRelease), since Jedi Knight needs the room.
+ *
+ * The platform may lend a block instead (Mgs_ArenaBorrow: tab5-emu's ROM
+ * arena, reserved at boot at a fixed address, so the game does not depend on
+ * a 3.8 MB hole in a heap other games have cut up). A lent block is never
+ * freed here, only forgotten. */
 #include <stdio.h>
 #include <string.h>
 #include "esp_heap_caps.h"
@@ -19,6 +24,9 @@
  * are bound again after each wipe (Mgs_ArenaBind). */
 extern unsigned char* g_mgs_arena;
 extern size_t g_mgs_arena_size;
+extern int g_mgs_arena_borrowed;
+/* a block of at least `bytes`, owned by the platform, or NULL */
+unsigned char* Mgs_ArenaBorrow(size_t bytes);
 extern unsigned char* mgs_main_ram;   /* 0x80000 + 0xC9000 + 0x20000: the console's layout */
 extern unsigned char* mgs_face_group; /* the codec's face animation group */
 const unsigned mgs_face_group_size = 0x80000;
@@ -55,8 +63,19 @@ int Mgs_ArenaAcquire(void) {
         total += sizes[i];
     }
     if (g_mgs_arena && g_mgs_arena_size != total) {
-        heap_caps_free(g_mgs_arena);
+        if (!g_mgs_arena_borrowed) {
+            heap_caps_free(g_mgs_arena);
+        }
         g_mgs_arena = NULL;
+        g_mgs_arena_borrowed = 0;
+    }
+    if (!g_mgs_arena) {
+        g_mgs_arena = Mgs_ArenaBorrow(total);
+        if (g_mgs_arena) {
+            g_mgs_arena_borrowed = 1;
+            g_mgs_arena_size = total;
+            printf("[arena] %u KB at %p (lent)\n", (unsigned)(total / 1024), (void*)g_mgs_arena);
+        }
     }
     if (!g_mgs_arena) {
         g_mgs_arena = heap_caps_aligned_alloc(64, total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -95,9 +114,12 @@ void Mgs_ArenaRelease(void) {
     if (!g_mgs_arena) {
         return;
     }
-    heap_caps_free(g_mgs_arena);
+    if (!g_mgs_arena_borrowed) {
+        heap_caps_free(g_mgs_arena);
+    }
     g_mgs_arena = NULL;
     g_mgs_arena_size = 0;
+    g_mgs_arena_borrowed = 0;
     Mgs_ArenaBind();
 }
 
