@@ -112,6 +112,48 @@ static void memcard_set_sw_hw_card_fns(void)
     gSwCard_do_op = memcard_swcard_do_op;
 }
 
+#ifdef __psyz
+/* No card hardware here: the cards are image files (psyz's mcd, which the
+ * port's "bu00:" device also uses). The libcard calls below are answered at
+ * once, through the handlers the BIOS's card events would have called:
+ * 1 done, 3 timeout (no card), 4 a new card (_card_info) or an unformatted
+ * one (_card_load). */
+#include <psyz/mcd.h>
+
+STATIC int memcard_is_new[2] = {1, 1}; /* until _card_load has read the card */
+
+static long memcard_psyz_card_info(long chan)
+{
+    int port = (chan >> 4) & 1;
+    gSwCard_do_op(Mcd_DevState(port) == MCD_ERR_IO ? 3 : memcard_is_new[port] ? 4 : 1);
+    return 1;
+}
+
+static long memcard_psyz_card_clear(long chan)
+{
+    gHwCard_do_op(Mcd_DevState((chan >> 4) & 1) == MCD_ERR_IO ? 3 : 1);
+    return 1;
+}
+
+static long memcard_psyz_card_load(long chan)
+{
+    int port = (chan >> 4) & 1;
+    int state = Mcd_DevState(port);
+    if (state == MCD_ERR_IO)
+    {
+        gSwCard_do_op(3);
+        return 1;
+    }
+    memcard_is_new[port] = 0;
+    gSwCard_do_op(state == MCD_OK ? 1 : 4);
+    return 1;
+}
+
+#define _card_info  memcard_psyz_card_info
+#define _card_clear memcard_psyz_card_clear
+#define _card_load  memcard_psyz_card_load
+#endif
+
 /**
  * @brief Determines whether the memory card in the specified port is formatted.
  *
@@ -134,11 +176,16 @@ static int memcard_easy_format_test(int port)
     char buffer[128];
 
 #ifdef __psyz
-    /* Also a blocking hardware probe (memcard_access_wait waits on a BIOS card
-     * event). No slot, no card: report an error, which the caller turns into
-     * last_op = 2 and the game treats as "no memory card in this port". */
-    (void)port;
-    return 2;
+    /* the card image's header, without the hardware read below */
+    switch (Mcd_DevState(port))
+    {
+    case MCD_OK:
+        return 1;
+    case MCD_ERR_UNFORMATTED:
+        return 5;
+    default:
+        return 2;
+    }
 #endif
 
     printf("easy_format_test\n");
@@ -278,16 +325,17 @@ int memcard_check(int port)
     int hw_card_op;
 
 #ifdef __psyz
-    /* This polls the BIOS card driver and waits on events the hardware raises.
-     * There is no card slot here, so the loop below never terminates and the
-     * whole boot stops inside memcard_init(). Report "no card present", which
-     * is a state the game already handles -- it is also simply true. */
-    gMemCards[port].last_op = 2; /* error / absent */
-    /* the value the real routine gives for an absent card: negative (so not
-     * ">= 0", which every caller reads as "card OK" and follows with
-     * memcard_get_files, which has nothing to give) and not an error code
-     * ((v & 3) == 3) */
-    return (int)0x80000001;
+    /* An empty port: the timeouts below would end in memcard_retry, whose
+     * result is undefined. Report "no card present" the way the real routine
+     * does for an absent card: negative (so not ">= 0", which every caller
+     * reads as "card OK" and follows with memcard_get_files, which has
+     * nothing to give) and not an error code ((v & 3) == 3). A card image
+     * goes through the routine as the hardware would (see _card_info). */
+    if (Mcd_DevState(port) == MCD_ERR_IO)
+    {
+        gMemCards[port].last_op = 2; /* error / absent */
+        return (int)0x80000001;
+    }
 #endif
 
     chan = port * 16;
@@ -413,6 +461,9 @@ void memcard_init(void)
     if (!memcard_initialized)
     {
         memcard_initialized = !memcard_initialized;
+#ifdef __psyz
+        memcard_is_new[0] = memcard_is_new[1] = 1;
+#endif
         gHwCardLastOp = 1;
 
         gSwCardLastOp = 1;
@@ -667,7 +718,13 @@ void memcard_write(int port, const char *filename, int offset, char *buffer, int
         lseek(fd, offset, SEEK_SET);
     }
     memcard_set_read_write(size);
+#ifdef __psyz
+    /* done when it returns: what the card's interrupts would have reported */
+    gMemCard_io_size = write(fd, buffer, size) == size ? 0 : -1;
+    memcard_set_sw_hw_card_fns();
+#else
     write(fd, buffer, size);
+#endif
     close(fd);
     printf("WRITING FILE %s...\n", filename);
 }
@@ -692,7 +749,12 @@ void memcard_read(int port, const char *filename, int offset, char *buffer, int 
         lseek(fd, offset, SEEK_SET);
     }
     memcard_set_read_write(size);
+#ifdef __psyz
+    gMemCard_io_size = read(fd, buffer, size) == size ? 0 : -1;
+    memcard_set_sw_hw_card_fns();
+#else
     read(fd, buffer, size);
+#endif
     close(fd);
     printf("READING FILE %s...\n", filename);
 }

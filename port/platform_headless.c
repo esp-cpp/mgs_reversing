@@ -14,6 +14,8 @@
 #include <psyz.h>
 #include <libgpu.h>
 #include <psyz/log.h>
+#include <psyz/mcd.h>
+#include <kernel.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -137,9 +139,12 @@ void Mgs_DataPath(const char* devname, char* out, unsigned n) {
     translate(devname, out, (size_t)n);
 }
 
+/* "bu00:" / "bu10:" are the memory cards: card image files (psyz's mcd,
+ * Mcd_SetPath); their descriptors are Mcd_DevIsFd's, the rest FILE*s. */
 int psyz_open(const char* devname, int flag) {
     char path[256];
     FILE* f;
+    if (Mcd_DevPort(devname) >= 0) return Mcd_DevOpen(devname, flag);
     translate(devname, path, sizeof(path));
     f = fopen(path, (flag & 1) ? "r+b" : "rb");
     if (!f) {
@@ -151,16 +156,19 @@ int psyz_open(const char* devname, int flag) {
 }
 
 int psyz_close(int fd) {
+    if (Mcd_DevIsFd(fd)) return Mcd_DevClose(fd);
     if (fd <= 0) return -1;
     return fclose((FILE*)(size_t)fd);
 }
 
 long psyz_read(long fd, void* buf, long n) {
+    if (Mcd_DevIsFd((int)fd)) return Mcd_DevRead((int)fd, buf, n);
     if (fd <= 0) return -1;
     return (long)fread(buf, 1, (size_t)n, (FILE*)(size_t)fd);
 }
 
 long psyz_write(long fd, void* buf, long n) {
+    if (Mcd_DevIsFd((int)fd)) return Mcd_DevWrite((int)fd, buf, n);
     if (fd <= 0) return -1;
     return (long)fwrite(buf, 1, (size_t)n, (FILE*)(size_t)fd);
 }
@@ -171,6 +179,7 @@ long psyz_ioctl(long fd, long com, long arg) {
 }
 
 long psyz_lseek(long fd, long offset, long flag) {
+    if (Mcd_DevIsFd((int)fd)) return Mcd_DevSeek((int)fd, offset, (int)flag);
     if (fd <= 0) return -1;
     if (fseek((FILE*)(size_t)fd, offset, (int)flag) != 0) return -1;
     return ftell((FILE*)(size_t)fd);
@@ -180,28 +189,34 @@ long psyz_lseek(long fd, long offset, long flag) {
  * Memory-card style file helpers
  * ------------------------------------------------------------------------ */
 
-struct DIRENTRY;
+static struct DIRENTRY* dir_entry(const McdEntry* e, struct DIRENTRY* out) {
+    memset(out, 0, sizeof *out);
+    memcpy(out->name, e->name, sizeof out->name); /* 20 characters, no NUL at 20 */
+    out->attr = 0x51;
+    out->size = (int)e->size;
+    memcpy(out->system, &e->first, sizeof e->first);
+    return out;
+}
 
 struct DIRENTRY* my_firstfile(const char* pattern, struct DIRENTRY* entry) {
-    (void)pattern;
-    (void)entry;
-    return 0; /* no card enumeration yet */
+    McdEntry e;
+    return Mcd_DevFirst(pattern, &e) ? dir_entry(&e, entry) : 0;
 }
 
 struct DIRENTRY* my_nextfile(struct DIRENTRY* entry) {
-    (void)entry;
-    return 0;
+    McdEntry e;
+    return Mcd_DevNext(&e) ? dir_entry(&e, entry) : 0;
 }
 
 long my_erase(const char* path) {
     char full[256];
+    if (Mcd_DevPort(path) >= 0) return Mcd_DevErase(path);
     translate(path, full, sizeof(full));
     return remove(full) == 0 ? 1 : 0;
 }
 
 long my_format(const char* fs) {
-    (void)fs;
-    return 1;
+    return Mcd_DevFormat(fs);
 }
 
 /* Budget for mts assertions: see the note in source/mts/mts_new.h. Enough to
