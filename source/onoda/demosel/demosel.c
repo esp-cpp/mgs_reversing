@@ -311,6 +311,10 @@ static void demosel_800C3C74(Work *work)
 
     press = work->pad->press;
 
+#ifdef __psyz
+    MGS_TRAY_STEP(work->fDD4, 0);
+#endif
+
     switch ( work->fDD4 )
     {
     case 0:
@@ -517,8 +521,13 @@ static void demosel_800C3C74(Work *work)
         break;
 
     case 8:
+#ifdef __psyz
+        status = 1; /* the tray's disc is always readable */
+        result[0] = result[1] = 0;
+#else
         CdIntToPos( 16, &loc );
         status = CdControlB( CdlReadN, (char *)&loc, result );
+#endif
 
         if ( status == 0 )
         {
@@ -542,7 +551,12 @@ static void demosel_800C3C74(Work *work)
         }
         else if ( status == 1 )
         {
+#ifdef __psyz
+            intr = CdlDataReady;
+            result2[0] = result2[1] = 0;
+#else
             intr = CdReady( 0, result2 );
+#endif
 
             error = 0;
             if ( intr == CdlDataReady )

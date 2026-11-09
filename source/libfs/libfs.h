@@ -119,4 +119,31 @@ void FS_StreamTickStart(void);
 void FS_StreamSoundMode(void);
 int  FS_StreamGetTick(void);
 
+#ifdef __psyz
+/* The disc tray (port/virtual_cd.c). There is no drive: each disc is a
+ * directory of its files, and "inserting" one reopens the virtual CD on it.
+ * disc: 0 = disc 1, 1 = disc 2. Returns 0, or -1 when that disc's files are
+ * not there (the tray keeps the disc it had). */
+int  Mgs_CdInsertDisc(int disc);
+int  Mgs_CdCurrentDisc(void);
+
+/* The disc-change actors (change, ab_ch, demosel, title) poll the drive
+ * through a fixed sequence of steps: 0-3 stop it and wait for the lid to open
+ * and close, 4 waits for START, 5-7 spin it up and read the TOC, 8 reads the
+ * volume descriptor and identifies the disc (FS_ResetCdFilePosition), 9 / 10
+ * are the verdict. With a tray and no drive, steps 0-3 put the wanted disc in
+ * and 5-7 have nothing to do; the START prompt and the identification run as
+ * on the console. */
+#define MGS_TRAY_STEP(step, disc)        \
+    do {                                 \
+        if ((step) <= 3) {               \
+            Mgs_CdInsertDisc(disc);      \
+            (step) = 4;                  \
+            return;                      \
+        }                                \
+        if ((step) >= 5 && (step) <= 7)  \
+            (step) = 8;                  \
+    } while (0)
+#endif
+
 #endif // __MGS_LIBFS_H__

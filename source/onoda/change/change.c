@@ -296,6 +296,10 @@ static void change_800C3CD0( Work *work )
 
     press = work->pad_data->press;
 
+#ifdef __psyz
+    MGS_TRAY_STEP(work->f6B0, 1);
+#endif
+
     switch ( work->f6B0 )
     {
     case 0:
@@ -479,8 +483,13 @@ static void change_800C3CD0( Work *work )
         break;
 
     case 8:
+#ifdef __psyz
+        status = 1; /* the tray's disc is always readable */
+        result[0] = result[1] = 0;
+#else
         CdIntToPos( 16, &loc );
         status = CdControlB( CdlReadN, (char *)&loc, result );
+#endif
 
         if ( status == 0 )
         {
@@ -518,7 +527,12 @@ static void change_800C3CD0( Work *work )
         }
         else if ( status == 1 )
         {
+#ifdef __psyz
+            intr = CdlDataReady;
+            result2[0] = result2[1] = 0;
+#else
             intr = CdReady( 0, result2 );
+#endif
 
             error = 0;
             if ( intr == CdlDataReady )
@@ -546,8 +560,10 @@ static void change_800C3CD0( Work *work )
 
             printf( "THIS IS PS DISC!!\n" );
 
+#ifndef __psyz
             Safety_800C45F8( 16, 600 );
             Safety_800C4714();
+#endif
 
             alloc = GV_Malloc( 8192 );
             status = FS_ResetCdFilePosition( alloc );

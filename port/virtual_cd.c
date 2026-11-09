@@ -81,12 +81,31 @@ __attribute__((weak)) const char* Mgs_SdRoot(void) { return "/sd/MGS"; }
  * written in terms of it, so the virtual drive fills in the same fields */
 extern CDBIOS_TASK cd_bios_task_800B4E58;
 
-void Mgs_CdInit(void) {
-    int i;
-    if (cd_ready) {
-        return;
+/* The disc in the tray: 0 = disc 1, 1 = disc 2. Disc 1's files are in
+ * Mgs_SdRoot() (or packed into flash), disc 2's in Mgs_SdRootDisc2(); the
+ * cart always starts with disc 1 in, as the console boots from it. */
+static int cd_disc;
+
+/* Where disc 2's files are: a directory beside disc 1's. Only the card can
+ * hold a second disc. */
+__attribute__((weak)) void Mgs_SdRootDisc2(char* out, unsigned n) {
+    snprintf(out, n, "%s/DISC2", Mgs_SdRoot());
+}
+
+static void cd_disc_root(int disc, char* out, unsigned n) {
+    if (disc == 1) {
+        Mgs_SdRootDisc2(out, n);
+    } else {
+        snprintf(out, n, "%s", Mgs_SdRoot());
     }
-    cd_ready = 1;
+}
+
+/* Open one disc's files into the slots. Disc 1 falls back to the copy packed
+ * into flash for a file the card lacks; disc 2 is on the card or absent. */
+static void cd_open_disc(int disc) {
+    int i;
+    char root[128];
+    cd_disc_root(disc, root, sizeof root);
     /* the scanout task is already running by now, so even opening files has to
      * take the bus */
     Mgs_SpiBusTake();
@@ -98,7 +117,7 @@ void Mgs_CdInit(void) {
         /* the card wins when it carries the file: it is both bigger and
          * cheaper to read from, so a board with a card ignores whatever was
          * packed into flash for the same name */
-        snprintf(path, sizeof(path), "%s/%s", Mgs_SdRoot(), cd_names[i]);
+        snprintf(path, sizeof(path), "%s/%s", root, cd_names[i]);
         f = fopen(path, "rb");
         if (f) {
             fseek(f, 0, SEEK_END);
@@ -108,6 +127,11 @@ void Mgs_CdInit(void) {
             cd_pos[i] = 0;
             printf("[vcd] %-10s %8ld bytes on microSD, sector %u\n",
                    cd_names[i], cd_sizes[i], (unsigned)(i * SLOT_SECTORS));
+            continue;
+        }
+        if (disc != 0) {
+            cd_sizes[i] = 0;
+            printf("[vcd] %-10s ABSENT (not in %s)\n", cd_names[i], root);
             continue;
         }
 
@@ -141,9 +165,7 @@ void Mgs_CdInit(void) {
     Mgs_SpiBusGive();
 }
 
-/* Release everything Mgs_CdInit() opened, so the game can be started again. */
-void Mgs_CdDeinit(void) {
-    pf_shutdown();
+static void cd_close_disc(void) {
     int i;
     for (i = 0; i < FS_MAX_FILEID; i++) {
         if (cd_files[i]) { fclose(cd_files[i]); cd_files[i] = NULL; }
@@ -151,6 +173,22 @@ void Mgs_CdDeinit(void) {
         cd_sizes[i] = 0;
         cd_pos[i] = 0;
     }
+}
+
+void Mgs_CdInit(void) {
+    if (cd_ready) {
+        return;
+    }
+    cd_ready = 1;
+    cd_disc = 0;
+    cd_open_disc(0);
+}
+
+/* Release everything Mgs_CdInit() opened, so the game can be started again. */
+void Mgs_CdDeinit(void) {
+    pf_shutdown();
+    cd_close_disc();
+    cd_disc = 0;
     cd_ready = 0;
 }
 
@@ -176,8 +214,10 @@ int FS_CdMakePositionTable(char* buffer, FS_FILE_INFO* finfo) {
         finfo[i].name = cd_names[i];
         finfo[i].pos = (u_int)(i * SLOT_SECTORS);
     }
-    /* disc 1; the game uses this to pick its executable name */
-    return 0;
+    /* the disc in the tray: the game names its executable from this, and the
+     * disc-change screens check it is the disc they asked for. No STAGE.DIR,
+     * no disc (an empty disc-2 directory must not pass for disc 2). */
+    return cd_sizes[FS_FILEID_STAGE] ? cd_disc : -1;
 }
 
 /* --------------------------------------------------------------------------
@@ -594,6 +634,63 @@ int Mgs_CdSectorPresent(unsigned sector) {
     return slot < FS_MAX_FILEID && Mgs_CdFilePresent((int)slot);
 }
 
+/* --- the disc tray -------------------------------------------------------- */
+
+/* Reopen the slots on `disc`. The read-ahead task must be parked (it holds no
+ * lock then); sd_lock keeps the vblank pump's direct reads out meanwhile. */
+static void cd_swap_held(int disc) {
+    if (sd_lock) {
+        xSemaphoreTake(sd_lock, portMAX_DELAY);
+    }
+    cd_close_disc();
+    cd_disc = disc;
+    cd_open_disc(disc);
+    if (sd_lock) {
+        xSemaphoreGive(sd_lock);
+    }
+    /* the ring holds the old disc's sectors */
+    if (pf_lock) {
+        xSemaphoreTake(pf_lock, portMAX_DELAY);
+    }
+    pf_base = pf_head = pf_count = 0;
+    if (pf_lock) {
+        xSemaphoreGive(pf_lock);
+    }
+}
+
+int Mgs_CdInsertDisc(int disc) {
+    char root[128], path[160];
+    FILE* f;
+    if (disc < 0 || disc > 1) {
+        return -1;
+    }
+    cd_open_all();
+    if (disc == cd_disc) {
+        return 0;
+    }
+    cd_disc_root(disc, root, sizeof root);
+    snprintf(path, sizeof path, "%s/%s", root, cd_names[FS_FILEID_STAGE]);
+    Mgs_SpiBusTake();
+    f = fopen(path, "rb");
+    if (f) {
+        fclose(f);
+    }
+    Mgs_SpiBusGive();
+    if (!f) {
+        /* the game keeps asking for the disc; say where it goes, once per ask */
+        printf("[vcd] disc %d asked for, but %s is missing: copy that disc's "
+               "files (STAGE.DIR, RADIO.DAT, ...) into %s\n", disc + 1, path, root);
+        return -1;
+    }
+    printf("[vcd] disc %d out, disc %d in (%s)\n", cd_disc + 1, disc + 1, root);
+    Mgs_CdHoldReadAhead();
+    cd_swap_held(disc);
+    Mgs_CdReleaseReadAhead();
+    return 0;
+}
+
+int Mgs_CdCurrentDisc(void) { return cd_disc; }
+
 /* --- save states --------------------------------------------------------- */
 void Mgs_CdSnapshotSetup(void) {
     Mgs_SnapshotPreserve(cd_files, sizeof cd_files);
@@ -601,6 +698,7 @@ void Mgs_CdSnapshotSetup(void) {
     Mgs_SnapshotPreserve(cd_sizes, sizeof cd_sizes);
     Mgs_SnapshotPreserve(cd_pos, sizeof cd_pos);
     Mgs_SnapshotPreserve(&cd_ready, sizeof cd_ready);
+    Mgs_SnapshotPreserve(&cd_disc, sizeof cd_disc); /* matches cd_files */
     Mgs_SnapshotPreserve(&pf_buf, sizeof pf_buf);
     Mgs_SnapshotPreserve(&pf_task, sizeof pf_task);
     Mgs_SnapshotPreserve(&pf_lock, sizeof pf_lock);
@@ -645,4 +743,18 @@ void Mgs_CdAfterRestore(void) {
         cd_pos[i] = -1;
     }
     mgs_cd_pump_busy = 0;
+    /* a state saved on the other disc: put that disc back in (the read-ahead
+     * is parked for the restore). Without its files the game reads the wrong
+     * disc's sectors, so say so. */
+    {
+        extern int FS_DiskNum;
+        if ((FS_DiskNum == 0 || FS_DiskNum == 1) && FS_DiskNum != cd_disc) {
+            printf("[vcd] the state is on disc %d\n", FS_DiskNum + 1);
+            cd_swap_held(FS_DiskNum);
+            if (!cd_sizes[FS_FILEID_STAGE]) {
+                printf("[vcd] disc %d's files are missing: the game will misread\n",
+                       FS_DiskNum + 1);
+            }
+        }
+    }
 }

@@ -37,6 +37,7 @@ const char *MGS_DiskName[] = {
     /* the port runs off the USA release the user supplied; the file layout and
      * STAGE.DIR format are identical to Integral's */
     "SLUS_005.94",      // 0: DISC 1
+    "SLUS_007.76",      // 1: DISC 2
 #elif defined(INTEGRAL)
 #ifdef VR_EXE
     "SLPM_862.49",      // 0: VR-DISC
