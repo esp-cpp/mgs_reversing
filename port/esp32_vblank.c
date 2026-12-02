@@ -22,6 +22,7 @@
  * would otherwise eat a third of the game's frame budget.
  */
 
+#include "esp_heap_caps.h"
 #include <stdio.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -425,6 +426,15 @@ int Mgs_IsTickTask(void) {
     return tick_task != NULL && xTaskGetCurrentTaskHandle() == tick_task;
 }
 
+/* Where the tick and scanout tasks' stacks live (they run for the rest of the
+ * boot once started): the platform's call, as for MGS_THREAD_STACK_CAPS
+ * (esp32_threads.c). Internal RAM by default; a board whose data never comes
+ * off flash and whose internal heap can hand out slow memory (the P4's LP SRAM
+ * once the HP SRAM is fragmented) chooses PSRAM. */
+#ifndef MGS_PORT_TASK_STACK_CAPS
+#define MGS_PORT_TASK_STACK_CAPS MALLOC_CAP_INTERNAL
+#endif
+
 void Mgs_StartVblank(void) {
     if (started) {
         return;
@@ -436,14 +446,16 @@ void Mgs_StartVblank(void) {
         extern void Psyz_GpuWorkerStart(void);
         Psyz_GpuWorkerStart();
     }
-    if (xTaskCreatePinnedToCore(vblank_tick_task, "mgs_vbl", 4096, NULL,
-                                VBLANK_TICK_PRIO, &tick_task, 0) != pdPASS) {
+    if (xTaskCreatePinnedToCoreWithCaps(vblank_tick_task, "mgs_vbl", 4096, NULL,
+                                        VBLANK_TICK_PRIO, &tick_task, 0,
+                                        MGS_PORT_TASK_STACK_CAPS) != pdPASS) {
         printf("[vblank] could not start the tick task\n");
         started = 0;
         return;
     }
-    if (xTaskCreatePinnedToCore(scanout_task, "mgs_lcd", 4096, NULL, 6, &lcd_task,
-                                1) != pdPASS) {
+    if (xTaskCreatePinnedToCoreWithCaps(scanout_task, "mgs_lcd", 4096, NULL, 6,
+                                        &lcd_task, 1,
+                                        MGS_PORT_TASK_STACK_CAPS) != pdPASS) {
         printf("[vblank] could not start the scanout task\n");
     }
     printf("[vblank] %d ms tick on core 0 (prio %d), scanout on core 1 "
@@ -468,9 +480,10 @@ void Mgs_ResumeVblank(void) {
 
 void Mgs_StopVblank(void) {
     extern void Psyz_GpuWorkerStop(void);
-    if (tick_task) { vTaskDelete(tick_task); tick_task = NULL; }
+    /* (made with caps: deleted with them, which also frees the stacks) */
+    if (tick_task) { vTaskDeleteWithCaps(tick_task); tick_task = NULL; }
     Psyz_GpuWorkerStop(); /* finishes its batch first; needs no tick */
-    if (lcd_task) { vTaskDelete(lcd_task); lcd_task = NULL; }
+    if (lcd_task) { vTaskDeleteWithCaps(lcd_task); lcd_task = NULL; }
     started = 0;
 }
 
