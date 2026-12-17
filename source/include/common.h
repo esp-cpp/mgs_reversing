@@ -142,12 +142,15 @@ typedef int             BOOL;
 #define STATIC          /* fake keyword for documentation */
 #endif
 
-#ifdef __psyz
+#if defined(__psyz) && !defined(EMU_SDK_CORE_BUILD)
 /* The explicit sections (".sbss", ".sdata", ".bss") are the PSX's small-data
  * areas. Under their own names the ESP build's linker script would claim
  * them before the port's fragment can put them with the rest of the game's
  * statics (the save states and the relaunch reset depend on that), so they
- * are renamed ".mgs.sbss" etc. and mapped by components/mgs/linker.lf. */
+ * are renamed ".mgs.sbss" etc. and mapped by components/mgs/linker.lf.
+ * (An emulator-SDK core keeps the names: its linker script places them with
+ * the rest of each object's statics, between the markers that bound the
+ * game's, tab5-emu's components/mgs/sdk.) */
 #define SECTION(x)      __attribute__((section(".mgs" x)))
 #else
 #define SECTION(x)      __attribute__((section(x)))
