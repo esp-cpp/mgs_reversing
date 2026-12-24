@@ -80,7 +80,9 @@ static volatile int tick_hold, lcd_hold; /* Mgs_PauseVblank */
 void Mgs_HoldTask(TaskHandle_t task, volatile int* hold, int ms) {
     *hold = 1;
     while (eTaskGetState(task) != eSuspended) {
-        if (ms-- <= 0) {
+        /* (never in the middle of a read from the card, whose locks it would
+         * keep, unless the card does not answer at all) */
+        if (--ms <= 0 && (!mgs_cd_pump_busy || ms < -10000)) {
             vTaskSuspend(task);
             break;
         }

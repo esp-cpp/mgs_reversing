@@ -63,6 +63,10 @@ typedef struct {
      * is not parked on its notification and must be vTaskResume'd instead */
     volatile int forced;
     unsigned serial; /* of this slot's task, see Mgs_ThreadsMatch */
+    /* OpenTh's (or a restore's) task, ours to delete; 0: the caller's, adopted.
+     * This run's, as the handle: `entry` is the state's after a load, also after
+     * one that failed half way. */
+    int made;
 } MgsThread;
 
 extern volatile int psyz_critical_depth;   /* psyz libapi.c: the running task's "SR" */
@@ -196,6 +200,7 @@ unsigned long OpenTh(unsigned long (*func)(), unsigned long sp,
         return (unsigned long)-1;
     }
     threads[i].serial = ++thread_serial;
+    threads[i].made = 1;
     /* the task parks itself on entry (see thread_trampoline); nothing to do
      * here but hand back the slot as the PSX thread id */
     return (unsigned long)i;
@@ -277,6 +282,7 @@ long ChangeTh(unsigned long thread) {
             threads[i].handle = xTaskGetCurrentTaskHandle();
             threads[i].entry = 0;
             threads[i].in_use = 1;
+            threads[i].made = 0;
             self = i;
         }
     }
@@ -444,7 +450,7 @@ void Mgs_ThreadsResume(void) {
 void Mgs_ThreadsStopAll(void) {
     int i;
     for (i = 0; i < MGS_MAX_THREADS; i++) {
-        if (threads[i].handle && threads[i].entry) {
+        if (threads[i].handle && threads[i].made) {
             vTaskDelete(threads[i].handle);
         }
         /* the stacks are the fixed pool; the control blocks are freed by
@@ -452,6 +458,7 @@ void Mgs_ThreadsStopAll(void) {
         threads[i].handle = 0;
         threads[i].stack = NULL;
         threads[i].entry = 0;
+        threads[i].made = 0;
         threads[i].in_use = 0;
         threads[i].crit = 0;
         threads[i].forced = 0;
@@ -483,6 +490,7 @@ void Mgs_ThreadsSnapshotSetup(void) {
         Mgs_SnapshotPreserve(&threads[i].handle, sizeof threads[i].handle);
         Mgs_SnapshotPreserve(&threads[i].tcb, sizeof threads[i].tcb);
         Mgs_SnapshotPreserve(&threads[i].serial, sizeof threads[i].serial);
+        Mgs_SnapshotPreserve(&threads[i].made, sizeof threads[i].made);
     }
     Mgs_SnapshotPreserve(&thread_serial, sizeof thread_serial);
 }

@@ -212,6 +212,9 @@ static struct DIRENTRY* dir_entry(const McdEntry* e, struct DIRENTRY* out) {
     return out;
 }
 
+/* (source/memcard/memcard.c asks with this, on each round of the card's screen) */
+int Mgs_McdState(int port) { return (int)FILE_IO(Mcd_DevState(port)); }
+
 struct DIRENTRY* my_firstfile(const char* pattern, struct DIRENTRY* entry) {
     McdEntry e;
     return FILE_IO(Mcd_DevFirst(pattern, &e)) ? dir_entry(&e, entry) : 0;
@@ -230,7 +233,7 @@ long my_erase(const char* path) {
 }
 
 long my_format(const char* fs) {
-    return Mcd_DevFormat(fs);
+    return FILE_IO(Mcd_DevFormat(fs));
 }
 
 /* Budget for mts assertions: see the note in source/mts/mts_new.h. Enough to
