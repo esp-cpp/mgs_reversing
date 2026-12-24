@@ -267,7 +267,10 @@ int Mgs_Vprintf(const char* fmt, va_list ap) {
              * UART a byte at a time and a 250-character report held the
              * tick -- and so the audio mixer below it -- for 20 ms; the DAC
              * ran dry and replayed its last buffer. Hand the line to a
-             * low-priority logger task instead; drop it if that is behind. */
+             * low-priority logger task instead; drop it if that is behind.
+             * (In an emulator-SDK core the ROM's is the firmware's printf,
+             * with stdio's lock: suspended in there, by the menu's pause, the
+             * tick would keep it.) */
             if (!log_queue) {
                 log_queue = xQueueCreate(8, sizeof line);
                 if (log_queue) {
@@ -275,8 +278,8 @@ int Mgs_Vprintf(const char* fmt, va_list ap) {
                                                     &log_task_handle, 1, MALLOC_CAP_SPIRAM);
                 }
             }
-            if (!log_queue || xQueueSend(log_queue, line, 0) != pdTRUE) {
-                esp_rom_printf("%s", line);
+            if (log_queue) {
+                xQueueSend(log_queue, line, 0);
             }
         }
         return n;

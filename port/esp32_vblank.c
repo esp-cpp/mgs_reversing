@@ -72,6 +72,7 @@ static void spu_irq_deliver(void);
  * now instead of running back-to-back to make up for the pause (a minute
  * paused was a long stall on resume, the tick outranking the game) */
 static volatile int tick_resync, lcd_resync;
+static volatile int lcd_hold;
 
 static void vblank_tick_task(void* arg) {
     TickType_t next = xTaskGetTickCount();
@@ -339,6 +340,10 @@ static void scanout_task(void* arg) {
     int idle_ms = 0;
     (void)arg;
     for (;;) {
+        if (lcd_hold) {
+            vTaskSuspend(NULL); /* Mgs_PauseVblank */
+            continue;
+        }
         if (lcd_resync) {
             lcd_resync = 0;
             next = xTaskGetTickCount();
@@ -444,6 +449,10 @@ void Mgs_StartVblank(void) {
         /* the rasterizer on core 1, so a frame costs the longer of game
          * logic and drawing instead of their sum */
         extern void Psyz_GpuWorkerStart(void);
+#ifdef PSYZ_SOFT_FRONT
+        extern void Psyz_GpuFront(int on);
+        Psyz_GpuFront(1); /* a list front to back: each opaque pixel once */
+#endif
         Psyz_GpuWorkerStart();
     }
     if (xTaskCreatePinnedToCoreWithCaps(vblank_tick_task, "mgs_vbl", 4096, NULL,
@@ -468,12 +477,20 @@ void Mgs_StartVblank(void) {
  * so the game can be started over. */
 void Mgs_PauseVblank(void) {
     if (tick_task) vTaskSuspend(tick_task);
-    if (lcd_task) vTaskSuspend(lcd_task);
+    /* The scanout suspends itself, between two frames: stopped from here
+     * while it hands one over, it would keep the platform's lock. */
+    if (lcd_task) {
+        lcd_hold = 1;
+        while (eTaskGetState(lcd_task) != eSuspended) {
+            vTaskDelay(1);
+        }
+    }
 }
 
 void Mgs_ResumeVblank(void) {
     tick_resync = 1;
     lcd_resync = 1;
+    lcd_hold = 0;
     if (lcd_task) vTaskResume(lcd_task);
     if (tick_task) vTaskResume(tick_task);
 }
@@ -492,4 +509,5 @@ void Mgs_VblankSnapshotSetup(void) {
     Mgs_SnapshotPreserve(&started, sizeof started);
     Mgs_SnapshotPreserve(&tick_task, sizeof tick_task);
     Mgs_SnapshotPreserve(&lcd_task, sizeof lcd_task);
+    Mgs_SnapshotPreserve((void*)&lcd_hold, sizeof lcd_hold);
 }

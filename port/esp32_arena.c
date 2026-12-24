@@ -44,22 +44,36 @@ void Mgs_ThreadsBindStacks(void* p);
 
 static size_t up64(size_t n) { return (n + 63) & ~(size_t)63; }
 
-static void arena_sizes(size_t sizes[6]) {
+#ifdef EMU_SDK_CORE_BUILD
+/* the main thread's stack (src/mgs.cpp), too: FreeRTOS takes none in a core's
+ * statics, and a block of its own lay elsewhere in each session, where no save
+ * state of another one fitted */
+#define ARENA_PARTS 7
+extern const unsigned mgs_main_stack_bytes;
+extern unsigned char* mgs_main_stack;
+#else
+#define ARENA_PARTS 6
+#endif
+
+static void arena_sizes(size_t sizes[ARENA_PARTS]) {
     sizes[0] = up64(MGS_MAIN_RAM_BYTES);
     sizes[1] = up64(mgs_face_group_size);
     sizes[2] = up64(MGS_VRAM_BYTES);
     sizes[3] = up64(Psyz_SpuStateSize());
     sizes[4] = up64(Psyz_GpuQueueBytes());
     sizes[5] = up64(Mgs_ThreadsStackBytes());
+#ifdef EMU_SDK_CORE_BUILD
+    sizes[6] = up64(mgs_main_stack_bytes);
+#endif
 }
 
 /* allocate (first launch) or reuse the block, and zero it: each launch
  * starts from a blank machine, as the static buffers did */
 int Mgs_ArenaAcquire(void) {
-    size_t sizes[6], total = 0;
+    size_t sizes[ARENA_PARTS], total = 0;
     int i;
     arena_sizes(sizes);
-    for (i = 0; i < 6; i++) {
+    for (i = 0; i < ARENA_PARTS; i++) {
         total += sizes[i];
     }
     if (g_mgs_arena && g_mgs_arena_size != total) {
@@ -94,7 +108,7 @@ int Mgs_ArenaAcquire(void) {
 
 /* point every module at its part of the block; after the statics wipe */
 void Mgs_ArenaBind(void) {
-    size_t sizes[6], off = 0;
+    size_t sizes[ARENA_PARTS], off = 0;
     unsigned char* arena = g_mgs_arena;
     arena_sizes(sizes);
     mgs_main_ram = arena ? arena + off : NULL;
@@ -108,6 +122,10 @@ void Mgs_ArenaBind(void) {
     Psyz_GpuBindQueues(arena ? arena + off : NULL);
     off += sizes[4];
     Mgs_ThreadsBindStacks(arena ? arena + off : NULL);
+#ifdef EMU_SDK_CORE_BUILD
+    off += sizes[5];
+    mgs_main_stack = arena ? arena + off : NULL;
+#endif
 }
 
 void Mgs_ArenaRelease(void) {

@@ -205,6 +205,11 @@ static void StartRead( void )
 
 void FS_StreamTaskStart( int sector )
 {
+#ifdef __psyz
+    /* (an earlier request delivers nothing more: the vblank tick would, into
+     * what is set up here) */
+    CDBIOS_ForceStop();
+#endif
     fs_stream_end = 0;
     fs_stream_stop = 0;
 

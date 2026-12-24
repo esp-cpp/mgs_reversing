@@ -31,6 +31,7 @@ typedef struct {
     int crit;
     unsigned top;      /* saved stack pointer (FreeRTOS pxTopOfStack) */
     unsigned notify;   /* a wake given but not yet taken */
+    unsigned serial;   /* which OpenTh made it, see Mgs_ThreadsMatch */
 } MgsThreadSnap;
 
 #define MGS_SNAPSHOT_THREADS 8
@@ -38,6 +39,8 @@ typedef struct {
 void Mgs_ThreadsSnapshotSetup(void);
 int Mgs_ThreadsSnapshot(MgsThreadSnap* out, int n);
 int Mgs_ThreadsRestore(const MgsThreadSnap* in, int n);
+/* can they be restored onto the threads there are now? (before anything is) */
+int Mgs_ThreadsMatch(const MgsThreadSnap* in, int n);
 /* where thread i keeps its stack (the fixed pool, or the cart's main stack) */
 int Mgs_ThreadStackRegion(int i, void** base, size_t* size);
 /* provided by the cart glue: the main game task's static stack */

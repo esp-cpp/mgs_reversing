@@ -48,6 +48,9 @@ u16 g_RawVram[VRAM_H * VRAM_W];
  * triangles are small and touch fresh cache lines either way, and the
  * dominant gouraud case measured 122 cy/px tiled against 110 linear. */
 #include "platform/soft_raster.inc.c"
+#ifdef PSYZ_SOFT_FRONT /* a list front to back: each opaque pixel once */
+#include "platform/soft_front.inc.c"
+#endif
 
 /* The scanout asks which rows of VRAM the drawing area covers, so it only
  * copies what the game actually draws. */

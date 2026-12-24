@@ -62,12 +62,14 @@ typedef struct {
     /* stopped by the tick in the middle of its code (ChangeThFromISR), so it
      * is not parked on its notification and must be vTaskResume'd instead */
     volatile int forced;
+    unsigned serial; /* of this slot's task, see Mgs_ThreadsMatch */
 } MgsThread;
 
 extern volatile int psyz_critical_depth;   /* psyz libapi.c: the running task's "SR" */
 
 static MgsThread threads[MGS_MAX_THREADS];
 static int current_thread = -1;
+static unsigned thread_serial;
 /* The stacks, at fixed addresses: a save state holds the threads' saved
  * contexts, and those embed stack addresses, so the stacks must be where
  * they were. PSRAM, as the heap ones were (MGS_THREAD_STACK_CAPS). */
@@ -193,6 +195,7 @@ unsigned long OpenTh(unsigned long (*func)(), unsigned long sp,
         threads[i].in_use = 0;
         return (unsigned long)-1;
     }
+    threads[i].serial = ++thread_serial;
     /* the task parks itself on entry (see thread_trampoline); nothing to do
      * here but hand back the slot as the PSX thread id */
     return (unsigned long)i;
@@ -402,7 +405,10 @@ long ChangeThFromISR(unsigned long thread) {
     return 1;
 }
 
-/* a parking spot for game tasks the port retires (e.g. the SIO console) */
+/* mts's idle task (mts_new.c): on the console it read the serial port, here it
+ * spun, above the rasterizer's helper on this core, which drew next to nothing.
+ * Asleep, it leaves the CPU to the helper; the tick stops it as before
+ * (ChangeThFromISR) when a task is to run. */
 void Mgs_TaskSleepForever(void) {
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
@@ -476,7 +482,27 @@ void Mgs_ThreadsSnapshotSetup(void) {
     for (i = 0; i < MGS_MAX_THREADS; i++) {
         Mgs_SnapshotPreserve(&threads[i].handle, sizeof threads[i].handle);
         Mgs_SnapshotPreserve(&threads[i].tcb, sizeof threads[i].tcb);
+        Mgs_SnapshotPreserve(&threads[i].serial, sizeof threads[i].serial);
     }
+    Mgs_SnapshotPreserve(&thread_serial, sizeof thread_serial);
+}
+
+/* In an emulator-SDK core a parked thread waits inside the firmware, on a
+ * semaphore that was made with its task (compat's task notifications): its
+ * context fits no other task, not even one in the same slot. The codec, the
+ * memory card's screen and the ending open a thread each time: a state made in
+ * a codec call only loads during that call. (With FreeRTOS's own
+ * notifications, linked into the firmware, any task will do.) */
+int Mgs_ThreadsMatch(const MgsThreadSnap* in, int n) {
+#ifdef EMU_SDK_CORE_BUILD
+    int i;
+    for (i = 0; i < n && i < MGS_MAX_THREADS; i++) {
+        if (in[i].in_use && (!threads[i].handle || threads[i].serial != in[i].serial)) {
+            return 0;
+        }
+    }
+#endif
+    return 1;
 }
 
 int Mgs_ThreadStackRegion(int i, void** base, size_t* size) {
@@ -506,6 +532,7 @@ int Mgs_ThreadsSnapshot(MgsThreadSnap* out, int n) {
         t->in_use = 1;
         t->entry_present = threads[i].entry != 0;
         t->forced = threads[i].forced;
+        t->serial = threads[i].serial;
         t->crit = threads[i].crit;
         t->top = *(volatile unsigned*)threads[i].handle;
         t->notify = ulTaskNotifyValueClear(threads[i].handle, 0); /* read, clear nothing */
