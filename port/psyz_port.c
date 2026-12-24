@@ -206,6 +206,19 @@ static void log_task(void* arg) {
         }
     }
 }
+/* at the start, before the tick and the game's threads: the queue and its task */
+void Mgs_LogStart(void) {
+    if (log_queue) {
+        return;
+    }
+    log_queue = xQueueCreate(64, 512); /* (a line each: a report's 20 fit) */
+    if (log_queue && xTaskCreatePinnedToCoreWithCaps(log_task, "mgs_log", 4096, NULL, 1, &log_task_handle, 1,
+                                                     MALLOC_CAP_SPIRAM) != pdPASS) {
+        vQueueDelete(log_queue);
+        log_queue = NULL;
+        log_task_handle = NULL;
+    }
+}
 /* at cart shutdown (nothing prints through the queue any more): park the
  * logger, delete it with its memory, drop the queue */
 void Mgs_LogShutdown(void) {
@@ -271,19 +284,28 @@ int Mgs_Vprintf(const char* fmt, va_list ap) {
              * (In an emulator-SDK core the ROM's is the firmware's printf,
              * with stdio's lock: suspended in there, by the menu's pause, the
              * tick would keep it.) */
-            if (!log_queue) {
-                log_queue = xQueueCreate(8, sizeof line);
-                if (log_queue) {
-                    xTaskCreatePinnedToCoreWithCaps(log_task, "mgs_log", 4096, NULL, 1,
-                                                    &log_task_handle, 1, MALLOC_CAP_SPIRAM);
-                }
-            }
             if (log_queue) {
                 xQueueSend(log_queue, line, 0);
             }
         }
         return n;
     }
+#ifdef EMU_SDK_CORE_BUILD
+    /* The game's threads, too: the console goes out on a UART as well, 87 us a
+     * character, and the report every 120 frames held the game's thread for
+     * some 80 ms. Behind by 64 lines (at the start), they wait a little. */
+    if (log_queue) {
+        char line[512];
+        n = vsnprintf(line, sizeof line, fmt, ap);
+        if (n > 0) {
+            /* (counted: not to be stopped with the queue half done) */
+            __atomic_fetch_add(&mgs_in_printf, 1, __ATOMIC_RELAXED);
+            xQueueSend(log_queue, line, pdMS_TO_TICKS(50));
+            __atomic_fetch_sub(&mgs_in_printf, 1, __ATOMIC_RELAXED);
+        }
+        return n;
+    }
+#endif
     __atomic_fetch_add(&mgs_in_printf, 1, __ATOMIC_RELAXED);
     n = vprintf(fmt, ap);
     __atomic_fetch_sub(&mgs_in_printf, 1, __ATOMIC_RELAXED);
