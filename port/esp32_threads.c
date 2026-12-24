@@ -597,10 +597,12 @@ int Mgs_ThreadsRestore(const MgsThreadSnap* in, int n) {
             vTaskSuspend(threads[i].handle);
             memcpy(stack_pool[i], keep, MGS_THREAD_STACK);
             heap_caps_free(keep);
+            threads[i].made = 1;
             printf("[snapshot] slot %d: task recreated\n", i);
         } else if (!t->in_use && live) {
             vTaskDelete(threads[i].handle);
             threads[i].handle = NULL;
+            threads[i].made = 0;
             threads[i].in_use = 0;
             threads[i].stack = NULL;
             printf("[snapshot] slot %d: task deleted (not in the state)\n", i);
