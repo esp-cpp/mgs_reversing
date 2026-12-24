@@ -704,7 +704,7 @@ static void cd_swap_held(int disc) {
     }
 }
 
-int Mgs_CdInsertDisc(int disc) {
+static int insert_disc(int disc) {
     char root[128], path[160];
     FILE* f;
     if (disc < 0 || disc > 1) {
@@ -735,6 +735,15 @@ int Mgs_CdInsertDisc(int disc) {
     return 0;
 }
 
+int Mgs_CdInsertDisc(int disc) {
+    extern volatile int mgs_in_file; /* platform_headless.c: not to be stopped in here */
+    int r;
+    __atomic_fetch_add(&mgs_in_file, 1, __ATOMIC_RELAXED);
+    r = insert_disc(disc);
+    __atomic_fetch_sub(&mgs_in_file, 1, __ATOMIC_RELAXED);
+    return r;
+}
+
 int Mgs_CdCurrentDisc(void) { return cd_disc; }
 
 /* --- save states --------------------------------------------------------- */
@@ -762,7 +771,7 @@ void Mgs_CdHoldReadAhead(void) {
     }
     pf_hold = 1;
     xTaskNotifyGive(pf_task);
-    while (!pf_held) {
+    while (!pf_held || eTaskGetState(pf_task) != eSuspended) {
         vTaskDelay(1);
     }
 }

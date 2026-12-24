@@ -89,12 +89,13 @@ void psyz_log(unsigned int level, const char* file, unsigned int line,
     static const char tag[] = "DIWE";
     va_list ap;
     (void)file;
-    printf("[%c] %s:%u: ", level < sizeof(tag) - 1 ? tag[level] : '?',
-           func ? func : "?", line);
+    char text[256];
     va_start(ap, fmt);
-    vprintf(fmt, ap);
+    vsnprintf(text, sizeof text, fmt, ap);
     va_end(ap);
-    printf("\n");
+    /* (one line, the way the game's own go) */
+    printf("[%c] %s:%u: %s\n", level < sizeof(tag) - 1 ? tag[level] : '?',
+           func ? func : "?", line, text);
 }
 
 /* --------------------------------------------------------------------------
@@ -139,14 +140,27 @@ void Mgs_DataPath(const char* devname, char* out, unsigned n) {
     translate(devname, out, (size_t)n);
 }
 
+/* How many are inside a file's read or write: the menu's pause waits for them
+ * (src/mgs.cpp). A thread stopped in there keeps the card's locks, and a save
+ * to the memory card is a file rewritten in one go. */
+volatile int mgs_in_file;
+static void io_begin(void) { __atomic_fetch_add(&mgs_in_file, 1, __ATOMIC_RELAXED); }
+static long io_end(long result) {
+    __atomic_fetch_sub(&mgs_in_file, 1, __ATOMIC_RELAXED);
+    return result;
+}
+#define FILE_IO(call) (io_begin(), io_end((long)(call)))
+
 /* "bu00:" / "bu10:" are the memory cards: card image files (psyz's mcd,
  * Mcd_SetPath); their descriptors are Mcd_DevIsFd's, the rest FILE*s. */
 int psyz_open(const char* devname, int flag) {
     char path[256];
     FILE* f;
-    if (Mcd_DevPort(devname) >= 0) return Mcd_DevOpen(devname, flag);
+    if (Mcd_DevPort(devname) >= 0) return (int)FILE_IO(Mcd_DevOpen(devname, flag));
     translate(devname, path, sizeof(path));
+    io_begin();
     f = fopen(path, (flag & 1) ? "r+b" : "rb");
+    io_end(0);
     if (!f) {
         printf("[fs] open failed: %s (from %s)\n", path,
                devname ? devname : "(null)");
@@ -156,21 +170,21 @@ int psyz_open(const char* devname, int flag) {
 }
 
 int psyz_close(int fd) {
-    if (Mcd_DevIsFd(fd)) return Mcd_DevClose(fd);
+    if (Mcd_DevIsFd(fd)) return (int)FILE_IO(Mcd_DevClose(fd));
     if (fd <= 0) return -1;
-    return fclose((FILE*)(size_t)fd);
+    return (int)FILE_IO(fclose((FILE*)(size_t)fd));
 }
 
 long psyz_read(long fd, void* buf, long n) {
-    if (Mcd_DevIsFd((int)fd)) return Mcd_DevRead((int)fd, buf, n);
+    if (Mcd_DevIsFd((int)fd)) return FILE_IO(Mcd_DevRead((int)fd, buf, n));
     if (fd <= 0) return -1;
-    return (long)fread(buf, 1, (size_t)n, (FILE*)(size_t)fd);
+    return FILE_IO(fread(buf, 1, (size_t)n, (FILE*)(size_t)fd));
 }
 
 long psyz_write(long fd, void* buf, long n) {
-    if (Mcd_DevIsFd((int)fd)) return Mcd_DevWrite((int)fd, buf, n);
+    if (Mcd_DevIsFd((int)fd)) return FILE_IO(Mcd_DevWrite((int)fd, buf, n));
     if (fd <= 0) return -1;
-    return (long)fwrite(buf, 1, (size_t)n, (FILE*)(size_t)fd);
+    return FILE_IO(fwrite(buf, 1, (size_t)n, (FILE*)(size_t)fd));
 }
 
 long psyz_ioctl(long fd, long com, long arg) {
@@ -181,7 +195,7 @@ long psyz_ioctl(long fd, long com, long arg) {
 long psyz_lseek(long fd, long offset, long flag) {
     if (Mcd_DevIsFd((int)fd)) return Mcd_DevSeek((int)fd, offset, (int)flag);
     if (fd <= 0) return -1;
-    if (fseek((FILE*)(size_t)fd, offset, (int)flag) != 0) return -1;
+    if (FILE_IO(fseek((FILE*)(size_t)fd, offset, (int)flag)) != 0) return -1;
     return ftell((FILE*)(size_t)fd);
 }
 
@@ -200,19 +214,19 @@ static struct DIRENTRY* dir_entry(const McdEntry* e, struct DIRENTRY* out) {
 
 struct DIRENTRY* my_firstfile(const char* pattern, struct DIRENTRY* entry) {
     McdEntry e;
-    return Mcd_DevFirst(pattern, &e) ? dir_entry(&e, entry) : 0;
+    return FILE_IO(Mcd_DevFirst(pattern, &e)) ? dir_entry(&e, entry) : 0;
 }
 
 struct DIRENTRY* my_nextfile(struct DIRENTRY* entry) {
     McdEntry e;
-    return Mcd_DevNext(&e) ? dir_entry(&e, entry) : 0;
+    return FILE_IO(Mcd_DevNext(&e)) ? dir_entry(&e, entry) : 0;
 }
 
 long my_erase(const char* path) {
     char full[256];
-    if (Mcd_DevPort(path) >= 0) return Mcd_DevErase(path);
+    if (Mcd_DevPort(path) >= 0) return FILE_IO(Mcd_DevErase(path));
     translate(path, full, sizeof(full));
-    return remove(full) == 0 ? 1 : 0;
+    return FILE_IO(remove(full)) == 0 ? 1 : 0;
 }
 
 long my_format(const char* fs) {

@@ -192,7 +192,11 @@ void Mgs_PrintfSnapshotSetup(void) {
     Mgs_SnapshotPreserve(&log_queue, sizeof log_queue);
     Mgs_SnapshotPreserve(&log_task_handle, sizeof log_task_handle);
 }
-void Mgs_PrintfAfterRestore(void) { mgs_in_printf = 0; }
+void Mgs_PrintfAfterRestore(void) {
+    extern volatile int mgs_in_file; /* platform_headless.c */
+    mgs_in_printf = 0;
+    mgs_in_file = 0;
+}
 static volatile int log_quit;
 static void log_task(void* arg) {
     static char line[512];
@@ -229,8 +233,10 @@ void Mgs_LogShutdown(void) {
         static const char nudge[512] = "";
         int waited = 0;
         log_quit = 1;
+        /* (over the rasterizer: its line goes out now) */
+        vTaskPrioritySet(log_task_handle, 7);
         xQueueSend(log_queue, nudge, pdMS_TO_TICKS(50));
-        while (eTaskGetState(log_task_handle) != eSuspended && waited < 200) {
+        while (eTaskGetState(log_task_handle) != eSuspended && waited < 1000) {
             vTaskDelay(pdMS_TO_TICKS(5));
             waited += 5;
         }
@@ -298,10 +304,22 @@ int Mgs_Vprintf(const char* fmt, va_list ap) {
         char line[512];
         n = vsnprintf(line, sizeof line, fmt, ap);
         if (n > 0) {
-            /* (counted: not to be stopped with the queue half done) */
-            __atomic_fetch_add(&mgs_in_printf, 1, __ATOMIC_RELAXED);
-            xQueueSend(log_queue, line, pdMS_TO_TICKS(50));
-            __atomic_fetch_sub(&mgs_in_printf, 1, __ATOMIC_RELAXED);
+            /* (the mixer and the rasterizer do not wait: a line is lost) */
+            int tries = uxTaskPriorityGet(NULL) == 5 ? 50 : 1;
+            while (tries-- > 0) {
+                /* (counted, for as long as it takes: not to be stopped with the
+                 * queue half done; the tick delivers nothing meanwhile) */
+                int sent;
+                __atomic_fetch_add(&mgs_in_printf, 1, __ATOMIC_RELAXED);
+                sent = xQueueSend(log_queue, line, 0) == pdTRUE;
+                __atomic_fetch_sub(&mgs_in_printf, 1, __ATOMIC_RELAXED);
+                if (sent) {
+                    break;
+                }
+                if (tries > 0) {
+                    vTaskDelay(1);
+                }
+            }
         }
         return n;
     }

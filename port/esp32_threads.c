@@ -536,6 +536,14 @@ int Mgs_ThreadsSnapshot(MgsThreadSnap* out, int n) {
         t->crit = threads[i].crit;
         t->top = *(volatile unsigned*)threads[i].handle;
         t->notify = ulTaskNotifyValueClear(threads[i].handle, 0); /* read, clear nothing */
+#ifdef EMU_SDK_CORE_BUILD
+        {   /* (there it does clear: a wake not taken yet is given back) */
+            unsigned k;
+            for (k = 0; k < t->notify; k++) {
+                xTaskNotifyGive(threads[i].handle);
+            }
+        }
+#endif
         count++;
     }
     return count;
