@@ -812,4 +812,6 @@ void Mgs_CdAfterRestore(void) {
             }
         }
     }
+    /* a state loaded before the game's own CDBIOS_Reset(), which starts it */
+    pf_start();
 }

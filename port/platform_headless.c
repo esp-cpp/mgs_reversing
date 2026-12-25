@@ -62,6 +62,11 @@ int Psyz_VideoVSync(int mode) {
  * buttons on the board. Zero means "nothing pressed", which is what a headless
  * boot wants. */
 unsigned short mgs_pad_state[2];
+/* where the game wants its pads (PadInitDirect, once in its start), for a
+ * platform with save states: here, among the game's statics, a state has it. One
+ * loaded right after the start, before the game came to its pads, is played
+ * with them all the same. */
+unsigned char* mgs_pad_buf[2];
 
 void Psyz_PadsPoll(void) {
     /* no input source yet; the pad buffers keep whatever mgs_pad_state holds */
