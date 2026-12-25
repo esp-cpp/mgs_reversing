@@ -119,6 +119,11 @@ static void memcard_set_sw_hw_card_fns(void)
  * 1 done, 3 timeout (no card), 4 a new card (_card_info) or an unformatted
  * one (_card_load). */
 #include <psyz/mcd.h>
+#ifdef ESP_PLATFORM
+/* (counted as a file being read: port/platform_headless.c) */
+int Mgs_McdState(int port);
+#define Mcd_DevState Mgs_McdState
+#endif
 
 STATIC int memcard_is_new[2] = {1, 1}; /* until _card_load has read the card */
 

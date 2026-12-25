@@ -18,6 +18,10 @@
 #include <string.h>
 
 #include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "freertos/idf_additions.h"
 
 #include "libfs/libfs.h"
 #include "libfs/cdbios.h"
@@ -175,12 +179,46 @@ static void cd_close_disc(void) {
     }
 }
 
+/* One delivery at a time. Two sides deliver: the game's threads (ReadSync) and
+ * the vblank tick (Mgs_CdPumpFromTick), and the tick, though above the game,
+ * waits in the middle of one when the sector must come from the card (a new
+ * stream's first) or the read-ahead has its lock. The game then runs on: it
+ * polled the same request and delivered the same sector a second time, both
+ * moved the stream's ring, and its reader walked through garbage in the tick --
+ * the codec's first call stood still at 4 frames a second. So whoever delivers
+ * or changes the request has it for himself meanwhile. */
+volatile int mgs_cd_pump_busy; /* a pump (and so the stream callback) is in progress */
+static volatile TaskHandle_t cd_owner; /* ... this task's: its callback may ask for more */
+
+static int cd_try_own(void) {
+    if (__atomic_exchange_n(&mgs_cd_pump_busy, 1, __ATOMIC_ACQ_REL)) {
+        return 0;
+    }
+    cd_owner = xTaskGetCurrentTaskHandle();
+    return 1;
+}
+static void cd_disown(void) {
+    cd_owner = NULL;
+    __atomic_store_n(&mgs_cd_pump_busy, 0, __ATOMIC_RELEASE);
+}
+/* returns 0 if the caller has it already (called from the callback) */
+static int cd_own(void) {
+    if (mgs_cd_pump_busy && cd_owner == xTaskGetCurrentTaskHandle()) {
+        return 0;
+    }
+    while (!cd_try_own()) {
+        vTaskDelay(1);
+    }
+    return 1;
+}
+
 void Mgs_CdInit(void) {
     if (cd_ready) {
         return;
     }
     cd_ready = 1;
     cd_disc = 0;
+    cd_disown();
     cd_open_disc(0);
 }
 
@@ -247,10 +285,6 @@ int CDBIOS_Reset(void) {
  * chunks, into a ring in PSRAM; the pump then copies out of the ring. A miss
  * (a seek: a new stream, a stage load jump) reads directly and re-aims the
  * ring. The in-RAM files (cd_data) never needed this and bypass it. */
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "freertos/semphr.h"
-#include "freertos/idf_additions.h"
 
 #define PF_SECTORS 192 /* 384 KB: about a second of stream at 2x speed */
 #define PF_CHUNK 16    /* sectors per card read */
@@ -505,9 +539,11 @@ static int cd_fetch_sd(void* dst, unsigned sector, unsigned words) {
  * task->size/remaining mid-flight (that is how the config sector extends the
  * read to the whole stage block), so both are re-read every iteration. Sizes
  * are in 32-bit words, 512 to a sector, the way the task structure counts. */
+
 void CDBIOS_ReadRequest(void* buffer, unsigned int sector, unsigned int size,
                         void* callback) {
     CDBIOS_TASK* task = &cd_bios_task_800B4E58;
+    const int own = cd_own();
 
     task->buffer = buffer;
     if (size == 0) {
@@ -521,12 +557,13 @@ void CDBIOS_ReadRequest(void* buffer, unsigned int sector, unsigned int size,
     task->ticks = 0;
     task->state = CDBIOS_STATE_READ;
     cd_last_result = 0;
+    if (own) {
+        cd_disown();
+    }
 }
 
-/* deliver sectors for the outstanding request; returns 1 while incomplete */
-volatile int mgs_cd_pump_busy; /* a pump (and so the stream callback) is in progress */
-#define cd_pump_busy mgs_cd_pump_busy
-
+/* deliver sectors for the outstanding request (the caller has it); returns 1
+ * while incomplete */
 static int cd_pump_n(int max_burst) {
     CDBIOS_TASK* task = &cd_bios_task_800B4E58;
     int burst;
@@ -536,7 +573,6 @@ static int cd_pump_n(int max_burst) {
         return 0;
     }
     mgs_cd_pumps++;
-    cd_pump_busy = 1;
 
     /* A sector out of PSRAM is a memcpy, so the whole request can be delivered
      * in one poll and the early-stops below do the real pacing. A sector off
@@ -599,8 +635,12 @@ static int cd_pump_n(int max_burst) {
 }
 
 static int cd_pump(void) {
-    int r = cd_pump_n(0);
-    cd_pump_busy = 0;
+    int r;
+    if (!cd_try_own()) {
+        return 1; /* the tick is at it, and waits for the card */
+    }
+    r = cd_pump_n(0);
+    cd_disown();
     return r;
 }
 
@@ -609,11 +649,13 @@ static int cd_pump(void) {
  * stream actor gets to run. Streams only, never re-entrant, small bites. */
 void Mgs_CdPumpFromTick(void) {
     extern int FS_StreamOwnsCdTask(void);
-    if (cd_pump_busy || !FS_StreamOwnsCdTask()) {
+    if (!cd_try_own()) {
         return;
     }
-    cd_pump_n(16);
-    cd_pump_busy = 0;
+    if (FS_StreamOwnsCdTask()) {
+        cd_pump_n(16);
+    }
+    cd_disown();
 }
 
 int CDBIOS_ReadSync(void) {
@@ -623,7 +665,11 @@ int CDBIOS_ReadSync(void) {
 /* FS_StreamStop: whatever request is outstanding must deliver nothing more
  * (the disc version only flags its own task, which does not exist here). */
 void CDBIOS_ForceStop(void) {
+    const int own = cd_own();
     cd_bios_task_800B4E58.state = CDBIOS_STATE_IDLE;
+    if (own) {
+        cd_disown();
+    }
 }
 
 /* Does the card hold the file a stream at this sector would read from?
@@ -658,7 +704,7 @@ static void cd_swap_held(int disc) {
     }
 }
 
-int Mgs_CdInsertDisc(int disc) {
+static int insert_disc(int disc) {
     char root[128], path[160];
     FILE* f;
     if (disc < 0 || disc > 1) {
@@ -689,6 +735,15 @@ int Mgs_CdInsertDisc(int disc) {
     return 0;
 }
 
+int Mgs_CdInsertDisc(int disc) {
+    extern volatile int mgs_in_file; /* platform_headless.c: not to be stopped in here */
+    int r;
+    __atomic_fetch_add(&mgs_in_file, 1, __ATOMIC_RELAXED);
+    r = insert_disc(disc);
+    __atomic_fetch_sub(&mgs_in_file, 1, __ATOMIC_RELAXED);
+    return r;
+}
+
 int Mgs_CdCurrentDisc(void) { return cd_disc; }
 
 /* --- save states --------------------------------------------------------- */
@@ -716,7 +771,7 @@ void Mgs_CdHoldReadAhead(void) {
     }
     pf_hold = 1;
     xTaskNotifyGive(pf_task);
-    while (!pf_held) {
+    while (!pf_held || eTaskGetState(pf_task) != eSuspended) {
         vTaskDelay(1);
     }
 }
@@ -742,7 +797,7 @@ void Mgs_CdAfterRestore(void) {
     for (i = 0; i < FS_MAX_FILEID; i++) {
         cd_pos[i] = -1;
     }
-    mgs_cd_pump_busy = 0;
+    cd_disown();
     /* a state saved on the other disc: put that disc back in (the read-ahead
      * is parked for the restore). Without its files the game reads the wrong
      * disc's sectors, so say so. */

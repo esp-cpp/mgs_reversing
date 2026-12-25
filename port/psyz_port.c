@@ -192,18 +192,37 @@ void Mgs_PrintfSnapshotSetup(void) {
     Mgs_SnapshotPreserve(&log_queue, sizeof log_queue);
     Mgs_SnapshotPreserve(&log_task_handle, sizeof log_task_handle);
 }
-void Mgs_PrintfAfterRestore(void) { mgs_in_printf = 0; }
+void Mgs_PrintfAfterRestore(void) {
+    extern volatile int mgs_in_file; /* platform_headless.c */
+    mgs_in_printf = 0;
+    mgs_in_file = 0;
+}
 static volatile int log_quit;
+/* Runs on while a save state is loaded, when this file's statics are another
+ * start's for a while: the queue is its argument, the line on its stack. */
 static void log_task(void* arg) {
-    static char line[512];
-    (void)arg;
+    QueueHandle_t const queue = (QueueHandle_t)arg;
+    char line[512];
     for (;;) {
-        if (xQueueReceive(log_queue, line, portMAX_DELAY) == pdTRUE) {
+        if (xQueueReceive(queue, line, portMAX_DELAY) == pdTRUE) {
             if (log_quit) {
                 vTaskSuspend(NULL); /* the shutdown deletes it from here */
             }
             fputs(line, stdout);
         }
+    }
+}
+/* at the start, before the tick and the game's threads: the queue and its task */
+void Mgs_LogStart(void) {
+    if (log_queue) {
+        return;
+    }
+    log_queue = xQueueCreate(64, 512); /* (a line each: a report's 20 fit) */
+    if (log_queue && xTaskCreatePinnedToCoreWithCaps(log_task, "mgs_log", 4096, log_queue, 1, &log_task_handle, 1,
+                                                     MALLOC_CAP_SPIRAM) != pdPASS) {
+        vQueueDelete(log_queue);
+        log_queue = NULL;
+        log_task_handle = NULL;
     }
 }
 /* at cart shutdown (nothing prints through the queue any more): park the
@@ -216,8 +235,10 @@ void Mgs_LogShutdown(void) {
         static const char nudge[512] = "";
         int waited = 0;
         log_quit = 1;
+        /* (over the rasterizer: its line goes out now) */
+        vTaskPrioritySet(log_task_handle, 7);
         xQueueSend(log_queue, nudge, pdMS_TO_TICKS(50));
-        while (eTaskGetState(log_task_handle) != eSuspended && waited < 200) {
+        while (eTaskGetState(log_task_handle) != eSuspended && waited < 1000) {
             vTaskDelay(pdMS_TO_TICKS(5));
             waited += 5;
         }
@@ -267,20 +288,44 @@ int Mgs_Vprintf(const char* fmt, va_list ap) {
              * UART a byte at a time and a 250-character report held the
              * tick -- and so the audio mixer below it -- for 20 ms; the DAC
              * ran dry and replayed its last buffer. Hand the line to a
-             * low-priority logger task instead; drop it if that is behind. */
-            if (!log_queue) {
-                log_queue = xQueueCreate(8, sizeof line);
-                if (log_queue) {
-                    xTaskCreatePinnedToCoreWithCaps(log_task, "mgs_log", 4096, NULL, 1,
-                                                    &log_task_handle, 1, MALLOC_CAP_SPIRAM);
-                }
-            }
-            if (!log_queue || xQueueSend(log_queue, line, 0) != pdTRUE) {
-                esp_rom_printf("%s", line);
+             * low-priority logger task instead; drop it if that is behind.
+             * (In an emulator-SDK core the ROM's is the firmware's printf,
+             * with stdio's lock: suspended in there, by the menu's pause, the
+             * tick would keep it.) */
+            if (log_queue) {
+                xQueueSend(log_queue, line, 0);
             }
         }
         return n;
     }
+#ifdef EMU_SDK_CORE_BUILD
+    /* The game's threads, too: the console goes out on a UART as well, 87 us a
+     * character, and the report every 120 frames held the game's thread for
+     * some 80 ms. Behind by 64 lines (at the start), they wait a little. */
+    if (log_queue) {
+        char line[512];
+        n = vsnprintf(line, sizeof line, fmt, ap);
+        if (n > 0) {
+            /* (the mixer and the rasterizer do not wait: a line is lost) */
+            int tries = uxTaskPriorityGet(NULL) == 5 ? 50 : 1;
+            while (tries-- > 0) {
+                /* (counted, for as long as it takes: not to be stopped with the
+                 * queue half done; the tick delivers nothing meanwhile) */
+                int sent;
+                __atomic_fetch_add(&mgs_in_printf, 1, __ATOMIC_RELAXED);
+                sent = xQueueSend(log_queue, line, 0) == pdTRUE;
+                __atomic_fetch_sub(&mgs_in_printf, 1, __ATOMIC_RELAXED);
+                if (sent) {
+                    break;
+                }
+                if (tries > 0) {
+                    vTaskDelay(1);
+                }
+            }
+        }
+        return n;
+    }
+#endif
     __atomic_fetch_add(&mgs_in_printf, 1, __ATOMIC_RELAXED);
     n = vprintf(fmt, ap);
     __atomic_fetch_sub(&mgs_in_printf, 1, __ATOMIC_RELAXED);

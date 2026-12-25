@@ -1611,6 +1611,11 @@ void mts_SioTaskEntrypoint( void )
     int ch;
     int num;
 
+#ifdef ESP_PLATFORM
+    extern void Mgs_TaskSleepForever( void );
+    Mgs_TaskSleepForever(); /* no console to read: the CPU is the rasterizer's */
+#endif
+
     while ( 1 )
     {
         while ( !mts_sio_unlocked )

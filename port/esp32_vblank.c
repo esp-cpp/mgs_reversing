@@ -72,12 +72,33 @@ static void spu_irq_deliver(void);
  * now instead of running back-to-back to make up for the pause (a minute
  * paused was a long stall on resume, the tick outranking the game) */
 static volatile int tick_resync, lcd_resync;
+static volatile int tick_hold, lcd_hold; /* Mgs_PauseVblank */
+
+/* A task that suspends itself at the top of its loop when *hold is set, where
+ * it holds nothing: waited for. If it does not get there in `ms` it is stopped
+ * where it is, so that the menu still opens. */
+void Mgs_HoldTask(TaskHandle_t task, volatile int* hold, int ms) {
+    *hold = 1;
+    while (eTaskGetState(task) != eSuspended) {
+        /* (never in the middle of a read from the card, whose locks it would
+         * keep, unless the card does not answer at all) */
+        if (--ms <= 0 && (!mgs_cd_pump_busy || ms < -10000)) {
+            vTaskSuspend(task);
+            break;
+        }
+        vTaskDelay(1);
+    }
+}
 
 static void vblank_tick_task(void* arg) {
     TickType_t next = xTaskGetTickCount();
     unsigned sub = 0;
     (void)arg;
     for (;;) {
+        if (tick_hold) {
+            vTaskSuspend(NULL);
+            continue;
+        }
         mgs_tick_phase = "sleep";
         if (tick_resync) {
             tick_resync = 0;
@@ -339,6 +360,10 @@ static void scanout_task(void* arg) {
     int idle_ms = 0;
     (void)arg;
     for (;;) {
+        if (lcd_hold) {
+            vTaskSuspend(NULL); /* Mgs_PauseVblank */
+            continue;
+        }
         if (lcd_resync) {
             lcd_resync = 0;
             next = xTaskGetTickCount();
@@ -444,6 +469,10 @@ void Mgs_StartVblank(void) {
         /* the rasterizer on core 1, so a frame costs the longer of game
          * logic and drawing instead of their sum */
         extern void Psyz_GpuWorkerStart(void);
+#ifdef PSYZ_SOFT_FRONT
+        extern void Psyz_GpuFront(int on);
+        Psyz_GpuFront(1); /* a list front to back: each opaque pixel once */
+#endif
         Psyz_GpuWorkerStart();
     }
     if (xTaskCreatePinnedToCoreWithCaps(vblank_tick_task, "mgs_vbl", 4096, NULL,
@@ -467,14 +496,27 @@ void Mgs_StartVblank(void) {
  * (nothing wakes an mts task without it) and the scanout; stop deletes both
  * so the game can be started over. */
 void Mgs_PauseVblank(void) {
-    if (tick_task) vTaskSuspend(tick_task);
-    if (lcd_task) vTaskSuspend(lcd_task);
+    /* Both suspend themselves, between two rounds. Stopped from here, the tick
+     * could be handing a batch to the rasterizer (which a save would then wait
+     * for), inside the pads' lock, or in the scheduler's lists, and the scanout
+     * could be handing over a frame, with the platform's lock. The tick may
+     * wait for the card: up to 2 s. */
+    if (tick_task) Mgs_HoldTask(tick_task, &tick_hold, 2000);
+    if (lcd_task) Mgs_HoldTask(lcd_task, &lcd_hold, 1000);
 }
 
 void Mgs_ResumeVblank(void) {
     tick_resync = 1;
     lcd_resync = 1;
+    tick_hold = lcd_hold = 0;
     if (lcd_task) vTaskResume(lcd_task);
+    if (tick_task) vTaskResume(tick_task);
+}
+
+/* the tick alone: the game goes on for a moment, the screen is the menu's */
+void Mgs_ResumeTick(void) {
+    tick_resync = 1;
+    tick_hold = 0;
     if (tick_task) vTaskResume(tick_task);
 }
 
@@ -492,4 +534,6 @@ void Mgs_VblankSnapshotSetup(void) {
     Mgs_SnapshotPreserve(&started, sizeof started);
     Mgs_SnapshotPreserve(&tick_task, sizeof tick_task);
     Mgs_SnapshotPreserve(&lcd_task, sizeof lcd_task);
+    Mgs_SnapshotPreserve((void*)&lcd_hold, sizeof lcd_hold);
+    Mgs_SnapshotPreserve((void*)&tick_hold, sizeof tick_hold);
 }
