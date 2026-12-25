@@ -513,6 +513,13 @@ void Mgs_ResumeVblank(void) {
     if (tick_task) vTaskResume(tick_task);
 }
 
+/* the tick alone: the game goes on for a moment, the screen is the menu's */
+void Mgs_ResumeTick(void) {
+    tick_resync = 1;
+    tick_hold = 0;
+    if (tick_task) vTaskResume(tick_task);
+}
+
 void Mgs_StopVblank(void) {
     extern void Psyz_GpuWorkerStop(void);
     /* (made with caps: deleted with them, which also frees the stacks) */

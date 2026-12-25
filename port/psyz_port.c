@@ -198,11 +198,13 @@ void Mgs_PrintfAfterRestore(void) {
     mgs_in_file = 0;
 }
 static volatile int log_quit;
+/* Runs on while a save state is loaded, when this file's statics are another
+ * start's for a while: the queue is its argument, the line on its stack. */
 static void log_task(void* arg) {
-    static char line[512];
-    (void)arg;
+    QueueHandle_t const queue = (QueueHandle_t)arg;
+    char line[512];
     for (;;) {
-        if (xQueueReceive(log_queue, line, portMAX_DELAY) == pdTRUE) {
+        if (xQueueReceive(queue, line, portMAX_DELAY) == pdTRUE) {
             if (log_quit) {
                 vTaskSuspend(NULL); /* the shutdown deletes it from here */
             }
@@ -216,7 +218,7 @@ void Mgs_LogStart(void) {
         return;
     }
     log_queue = xQueueCreate(64, 512); /* (a line each: a report's 20 fit) */
-    if (log_queue && xTaskCreatePinnedToCoreWithCaps(log_task, "mgs_log", 4096, NULL, 1, &log_task_handle, 1,
+    if (log_queue && xTaskCreatePinnedToCoreWithCaps(log_task, "mgs_log", 4096, log_queue, 1, &log_task_handle, 1,
                                                      MALLOC_CAP_SPIRAM) != pdPASS) {
         vQueueDelete(log_queue);
         log_queue = NULL;

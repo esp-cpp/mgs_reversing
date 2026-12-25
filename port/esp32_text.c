@@ -31,11 +31,8 @@ static unsigned rd32(const unsigned char* p) {
     return p[0] | (p[1] << 8) | (p[2] << 16) | ((unsigned)p[3] << 24);
 }
 
-static char* slots; /* allocated once per launch: the tables are reset on relaunch */
-void Mgs_TextShutdown(void) {
-    free(slots);
-    slots = NULL;
-}
+/* (not from the heap: a save state has the tables, which point here) */
+static char slots[38 * TEXT_SLOT];
 void Mgs_TextOverride(void) {
     char path[160];
     FILE* f;
@@ -70,13 +67,6 @@ void Mgs_TextOverride(void) {
         free(buf);
         printf("[text] %s: not a TEXT.DAT\n", path);
         return;
-    }
-    if (!slots) {
-        slots = malloc(38 * TEXT_SLOT);
-        if (!slots) {
-            free(buf);
-            return;
-        }
     }
     ntables = rd32(buf + 8);
     p = buf + 12;

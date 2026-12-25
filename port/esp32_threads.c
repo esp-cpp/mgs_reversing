@@ -45,7 +45,11 @@
  * real prize is per-task sizing -- five of these could run on 4 KB and free
  * ~80 KB -- but that needs the slot-to-thread mapping to be known at creation
  * time, which it is not yet. */
+#if defined(__riscv)
+#define MGS_THREAD_STACK (16384 + 1024) /* (the last of it is the firmware's: MGS_STACK_TOP) */
+#else
 #define MGS_THREAD_STACK 16384
+#endif
 
 typedef struct {
     TaskHandle_t handle;
@@ -62,18 +66,21 @@ typedef struct {
     /* stopped by the tick in the middle of its code (ChangeThFromISR), so it
      * is not parked on its notification and must be vTaskResume'd instead */
     volatile int forced;
-    unsigned serial; /* of this slot's task, see Mgs_ThreadsMatch */
     /* OpenTh's (or a restore's) task, ours to delete; 0: the caller's, adopted.
      * This run's, as the handle: `entry` is the state's after a load, also after
      * one that failed half way. */
     int made;
+    /* For save states: where the thread goes on, while it waits (WAITS: for its
+     * turn, in thread_park; SLEEPS: for ever, in Mgs_TaskSleepForever) */
+    MgsContext at;
+    volatile int waits;
 } MgsThread;
+enum { WAITS = 1, SLEEPS = 2 };
 
 extern volatile int psyz_critical_depth;   /* psyz libapi.c: the running task's "SR" */
 
 static MgsThread threads[MGS_MAX_THREADS];
 static int current_thread = -1;
-static unsigned thread_serial;
 /* The stacks, at fixed addresses: a save state holds the threads' saved
  * contexts, and those embed stack addresses, so the stacks must be where
  * they were. PSRAM, as the heap ones were (MGS_THREAD_STACK_CAPS). */
@@ -102,11 +109,18 @@ static volatile int change_in_flight;
  * are latched: a wake given early is consumed by the next park. The one
  * exception is a thread the tick stopped mid-code (ChangeThFromISR): that one
  * is not parked and is resumed the FreeRTOS way, see MgsThread::forced. */
-static void thread_park(void) {
+static __attribute__((noinline)) void thread_park(MgsThread* t) {
+#if defined(__riscv)
+    /* (a restored thread goes on here, too: it waits for its turn, then
+     * returns to who called this in the state) */
+    Mgs_ContextSave(&t->at);
+    t->waits = WAITS;
+#endif
     /* a suspend/resume by the menu around a parked task makes the take return
      * 0 without a notification: wait again */
     while (ulTaskNotifyTake(pdTRUE, portMAX_DELAY) == 0) {
     }
+    t->waits = 0;
 }
 
 static void thread_wake(int i) {
@@ -118,25 +132,55 @@ static void thread_wake(int i) {
     }
 }
 
-static void thread_trampoline(void* arg) {
+static void thread_body(void* arg) {
     MgsThread* t = (MgsThread*)arg;
     /* Park BEFORE running anything. Creating the task and then suspending it
      * from the creator is a race: on a dual-core chip FreeRTOS can start it on
      * the other core immediately, so the PSX thread would run before the code
      * that created it had finished filling in its task control block. */
-    thread_park();
+    thread_park(t);
     if (t->entry) {
         t->entry();
     }
     /* a PSX thread that returns simply stops being scheduled */
     t->in_use = 0;
-    vTaskSuspend(NULL);
     for (;;) {
+        vTaskSuspend(NULL);
     }
 }
 
-unsigned long OpenTh(unsigned long (*func)(), unsigned long sp,
-                     unsigned long gp) {
+/* the firmware takes more of a stack than MGS_STACK_TOP leaves it: no states */
+static int no_states;
+void Mgs_ThreadStart(void (*fn)(void*), void* arg, void* base, size_t size) {
+#if defined(__riscv)
+    unsigned char* top = MGS_STACK_TOP(base, size);
+    if ((unsigned char*)__builtin_frame_address(0) >= top + 64) {
+        Mgs_ContextCall(fn, arg, top);
+    }
+    no_states = 1;
+    printf("[thread] this firmware needs more of a stack: no save states\n");
+#endif
+    fn(arg);
+}
+
+static void thread_trampoline(void* arg) {
+    Mgs_ThreadStart(thread_body, arg, ((MgsThread*)arg)->stack, MGS_THREAD_STACK);
+}
+
+/* A thread's task is made and deleted here: who does it must not be stopped in
+ * the middle, or a task is left that nobody knows, on a control block that the
+ * next one gets, too. (A pause waits for it, as for a file: src/mgs.cpp.) */
+extern volatile int mgs_in_file; /* platform_headless.c */
+static unsigned long open_thread(unsigned long (*func)(), unsigned long sp, unsigned long gp);
+unsigned long OpenTh(unsigned long (*func)(), unsigned long sp, unsigned long gp) {
+    unsigned long r;
+    __atomic_fetch_add(&mgs_in_file, 1, __ATOMIC_RELAXED);
+    r = open_thread(func, sp, gp);
+    __atomic_fetch_sub(&mgs_in_file, 1, __ATOMIC_RELAXED);
+    return r;
+}
+static unsigned long open_thread(unsigned long (*func)(), unsigned long sp,
+                                 unsigned long gp) {
     int i;
     (void)sp; /* MGS's own stack; FreeRTOS supplies ours */
     (void)gp;
@@ -150,8 +194,14 @@ unsigned long OpenTh(unsigned long (*func)(), unsigned long sp,
         return (unsigned long)-1;
     }
     printf("[thread] OpenTh slot %d func %p\n", i, (void*)func);
+    if (threads[i].handle && threads[i].made) {
+        vTaskDelete(threads[i].handle); /* (one whose function returned) */
+        threads[i].handle = 0;
+    }
     threads[i].entry = (void (*)(void))func;
     threads[i].in_use = 1;
+    threads[i].forced = 0;
+    threads[i].waits = 0;
 
     /* Stacks go to PSRAM. FreeRTOS takes them from internal RAM by default,
      * and internal RAM is this chip's scarce resource -- with three tasks
@@ -199,7 +249,6 @@ unsigned long OpenTh(unsigned long (*func)(), unsigned long sp,
         threads[i].in_use = 0;
         return (unsigned long)-1;
     }
-    threads[i].serial = ++thread_serial;
     threads[i].made = 1;
     /* the task parks itself on entry (see thread_trampoline); nothing to do
      * here but hand back the slot as the PSX thread id */
@@ -231,11 +280,17 @@ long CloseTh(unsigned long thread) {
     if (i < 0 || i >= MGS_MAX_THREADS || !threads[i].in_use) {
         return 0;
     }
+    __atomic_fetch_add(&mgs_in_file, 1, __ATOMIC_RELAXED); /* (as OpenTh) */
     threads[i].in_use = 0;
     if (threads[i].handle) {
-        vTaskDelete(threads[i].handle);
+        TaskHandle_t task = threads[i].handle;
         threads[i].handle = 0;
+        if (task == xTaskGetCurrentTaskHandle()) { /* (does not return) */
+            __atomic_fetch_sub(&mgs_in_file, 1, __ATOMIC_RELAXED);
+        }
+        vTaskDelete(task);
     }
+    __atomic_fetch_sub(&mgs_in_file, 1, __ATOMIC_RELAXED);
     return 1;
 }
 
@@ -301,7 +356,7 @@ long ChangeTh(unsigned long thread) {
         /* cleared just before parking: from here on current_thread is
          * consistent and the tick may preempt again */
         change_in_flight = 0;
-        thread_park();
+        thread_park(&threads[self]);
     } else {
         change_in_flight = 0;
         /* nothing to park: spin the scheduler so the target actually runs */
@@ -416,6 +471,13 @@ long ChangeThFromISR(unsigned long thread) {
  * Asleep, it leaves the CPU to the helper; the tick stops it as before
  * (ChangeThFromISR) when a task is to run. */
 void Mgs_TaskSleepForever(void) {
+#if defined(__riscv)
+    if (current_thread >= 0) {
+        MgsThread* t = &threads[current_thread];
+        Mgs_ContextSave(&t->at);
+        t->waits = SLEEPS;
+    }
+#endif
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
@@ -489,28 +551,8 @@ void Mgs_ThreadsSnapshotSetup(void) {
     for (i = 0; i < MGS_MAX_THREADS; i++) {
         Mgs_SnapshotPreserve(&threads[i].handle, sizeof threads[i].handle);
         Mgs_SnapshotPreserve(&threads[i].tcb, sizeof threads[i].tcb);
-        Mgs_SnapshotPreserve(&threads[i].serial, sizeof threads[i].serial);
         Mgs_SnapshotPreserve(&threads[i].made, sizeof threads[i].made);
     }
-    Mgs_SnapshotPreserve(&thread_serial, sizeof thread_serial);
-}
-
-/* In an emulator-SDK core a parked thread waits inside the firmware, on a
- * semaphore that was made with its task (compat's task notifications): its
- * context fits no other task, not even one in the same slot. The codec, the
- * memory card's screen and the ending open a thread each time: a state made in
- * a codec call only loads during that call. (With FreeRTOS's own
- * notifications, linked into the firmware, any task will do.) */
-int Mgs_ThreadsMatch(const MgsThreadSnap* in, int n) {
-#ifdef EMU_SDK_CORE_BUILD
-    int i;
-    for (i = 0; i < n && i < MGS_MAX_THREADS; i++) {
-        if (in[i].in_use && (!threads[i].handle || threads[i].serial != in[i].serial)) {
-            return 0;
-        }
-    }
-#endif
-    return 1;
 }
 
 int Mgs_ThreadStackRegion(int i, void** base, size_t* size) {
@@ -526,9 +568,44 @@ int Mgs_ThreadStackRegion(int i, void** base, size_t* size) {
     return *base != NULL;
 }
 
-/* Must run paused: the current thread suspended, the others parked. A
- * parked task's context is on its stack like any other switched-out task's;
- * the control block's first word is where that context starts. */
+#if defined(__riscv)
+/* The room under a waiting thread's registers that its wait takes, in the
+ * firmware (and an interrupt's frame): a restore needs it, too. */
+#define WAIT_ROOM 1024
+
+/* Must run paused. The idle thread has the turn then, and all others wait for
+ * theirs (one that was just given it looks as if it waited, too, but its wake
+ * would be lost). The thread that made way last may still be on its way to its
+ * wait: it gets a moment. */
+int Mgs_ThreadsSettled(void) {
+    int tries, i;
+    for (tries = 0; tries < 20 && !no_states; tries++) {
+        int n = 0, bad = change_in_flight != 0;
+        for (i = 0; i < MGS_MAX_THREADS; i++) {
+            const MgsThread* t = &threads[i];
+            eTaskState st;
+            if (!t->in_use) {
+                continue;
+            }
+            n++;
+            if (!t->handle || t->forced || t->waits != (i == current_thread ? SLEEPS : WAITS)) {
+                bad = 1;
+                continue;
+            }
+            st = eTaskGetState(t->handle);
+            /* (the current one is suspended: Mgs_ThreadsPause) */
+            if (st != eBlocked && !(st == eSuspended && i == paused_thread)) {
+                bad = 1;
+            }
+        }
+        if (n > 0 && !bad && current_thread >= 0) {
+            return 1;
+        }
+        vTaskDelay(1);
+    }
+    return 0;
+}
+
 int Mgs_ThreadsSnapshot(MgsThreadSnap* out, int n) {
     int i, count = 0;
     for (i = 0; i < n && i < MGS_MAX_THREADS; i++) {
@@ -538,108 +615,146 @@ int Mgs_ThreadsSnapshot(MgsThreadSnap* out, int n) {
             continue;
         }
         t->in_use = 1;
-        t->entry_present = threads[i].entry != 0;
-        t->forced = threads[i].forced;
-        t->serial = threads[i].serial;
-        t->crit = threads[i].crit;
-        t->top = *(volatile unsigned*)threads[i].handle;
-        t->notify = ulTaskNotifyValueClear(threads[i].handle, 0); /* read, clear nothing */
-#ifdef EMU_SDK_CORE_BUILD
-        {   /* (there it does clear: a wake not taken yet is given back) */
-            unsigned k;
-            for (k = 0; k < t->notify; k++) {
-                xTaskNotifyGive(threads[i].handle);
-            }
-        }
-#endif
+        t->is_main = threads[i].entry == 0;
+        t->at = threads[i].at;
         count++;
     }
     return count;
 }
 
-/* After the memory restore: threads[] (in_use, entry, forced, crit),
- * current_thread and paused_thread already hold the snapshot's values and
- * the handles this run's. Make the live tasks match, install the saved
- * contexts, and leave each task in the state Mgs_ThreadsResume expects. */
-int Mgs_ThreadsRestore(const MgsThreadSnap* in, int n) {
+/* thread i's stack in a state (which may have other threads than there are) */
+static void snap_stack(const MgsThreadSnap* t, int i, unsigned char** base, size_t* size) {
+    void* p = stack_pool ? stack_pool[i] : NULL;
+    *size = MGS_THREAD_STACK;
+    if (t->is_main) {
+        Mgs_MainTaskStack(&p, size);
+    }
+    *base = (unsigned char*)p;
+}
+
+int Mgs_ThreadsValid(const MgsThreadSnap* in, int n) {
+    int i, count = 0, mains = 0;
+    for (i = 0; i < n && i < MGS_MAX_THREADS; i++) {
+        unsigned char *base, *sp = (unsigned char*)(uintptr_t)in[i].at.sp;
+        size_t size;
+        if (!in[i].in_use) {
+            continue;
+        }
+        snap_stack(&in[i], i, &base, &size);
+        if (!base || sp < base + WAIT_ROOM + 256 || sp > MGS_STACK_TOP(base, size) || ((uintptr_t)sp & 15)) {
+            return 0;
+        }
+        count++;
+        mains += in[i].is_main != 0;
+    }
+    return count > 0 && mains <= 1;
+}
+
+size_t Mgs_ThreadsKeepBytes(void) {
+    void* p;
+    size_t size;
+    Mgs_MainTaskStack(&p, &size);
+    return size > MGS_THREAD_STACK ? size : MGS_THREAD_STACK;
+}
+
+/* Before the memory is replaced: a task's end reads its stack. */
+void Mgs_ThreadsRemove(void) {
     int i;
-    for (i = 0; i < n && i < MGS_MAX_THREADS; i++) {
-        const MgsThreadSnap* t = &in[i];
-        int live = threads[i].handle != NULL;
-        if (t->in_use && !live) {
-            if (!threads[i].entry) {
-                printf("[snapshot] slot %d: the main task is missing\n", i);
-                return 0;
-            }
-            if (!threads[i].tcb) {
-                threads[i].tcb = heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL);
-            }
-            /* Creating the task fills its stack with the overflow-check
-             * pattern and runs it to its park -- over the stack bytes the
-             * memory restore just put there. Keep those aside and put them
-             * back once the task is parked and stopped. */
-            void* keep = heap_caps_malloc(MGS_THREAD_STACK, MALLOC_CAP_SPIRAM);
-            if (!keep) {
-                printf("[snapshot] slot %d: no memory to keep its stack\n", i);
-                return 0;
-            }
-            memcpy(keep, stack_pool[i], MGS_THREAD_STACK);
-            threads[i].stack = stack_pool[i];
-            threads[i].handle = xTaskCreateStaticPinnedToCore(
-                thread_trampoline, "mgs_th", MGS_THREAD_STACK, &threads[i], 5,
-                (StackType_t*)threads[i].stack, threads[i].tcb, 0);
-            if (!threads[i].handle) {
-                heap_caps_free(keep);
-                printf("[snapshot] slot %d: could not recreate the task\n", i);
-                return 0;
-            }
-            vTaskDelay(pdMS_TO_TICKS(5)); /* to its park */
-            vTaskSuspend(threads[i].handle);
-            memcpy(stack_pool[i], keep, MGS_THREAD_STACK);
-            heap_caps_free(keep);
-            threads[i].made = 1;
-            printf("[snapshot] slot %d: task recreated\n", i);
-        } else if (!t->in_use && live) {
+    for (i = 0; i < MGS_MAX_THREADS; i++) {
+        if (threads[i].handle && threads[i].made) {
             vTaskDelete(threads[i].handle);
-            threads[i].handle = NULL;
-            threads[i].made = 0;
-            threads[i].in_use = 0;
-            threads[i].stack = NULL;
-            printf("[snapshot] slot %d: task deleted (not in the state)\n", i);
         }
+        threads[i].handle = 0;
+        threads[i].made = 0;
     }
-    /* everything still, then the contexts */
-    for (i = 0; i < n && i < MGS_MAX_THREADS; i++) {
-        if (in[i].in_use && threads[i].handle) {
-            vTaskSuspend(threads[i].handle);
+    Mgs_MainTaskRemove();
+}
+
+/* A restored thread's task waits here, on its own stack but below what the
+ * state has there, until that is in place. */
+static volatile int restore_at;
+static void restored_body(void* arg) {
+    MgsThread* t = (MgsThread*)arg;
+    restore_at = 1;
+    while (ulTaskNotifyTake(pdTRUE, portMAX_DELAY) == 0) {
+    }
+    Mgs_ContextGo(&t->at);
+}
+static void restored_trampoline(void* arg) {
+    Mgs_ContextCall(restored_body, arg, (void*)(uintptr_t)(((MgsThread*)arg)->at.sp - 64));
+}
+static int wait_blocked(TaskHandle_t task, volatile int* flag, int value) {
+    int k;
+    for (k = 0; k < 1000; k++) {
+        if (*flag == value && eTaskGetState(task) == eBlocked) {
+            return 1;
         }
+        vTaskDelay(1);
     }
-    for (i = 0; i < n && i < MGS_MAX_THREADS; i++) {
-        if (!in[i].in_use || !threads[i].handle) {
+    return 0;
+}
+
+/* After the memory restore: threads[] is the state's but for the handles, which
+ * Mgs_ThreadsRemove() has cleared. Making a task fills its stack with a pattern
+ * and puts the firmware's things at its ends: the game's part of it is kept
+ * aside and put back once the task waits below it. */
+int Mgs_ThreadsRestore(const MgsThreadSnap* in, int n, void* keep) {
+    int i;
+    for (i = 0; i < MGS_MAX_THREADS; i++) {
+        MgsThread* t = &threads[i];
+        unsigned char *base, *sp;
+        size_t size, used;
+        const int waits = t->waits;
+        if (i >= n || !in[i].in_use) {
+            t->in_use = 0;
+            t->stack = NULL;
             continue;
         }
-        *(volatile unsigned*)threads[i].handle = in[i].top;
-        ulTaskNotifyValueClear(threads[i].handle, 0xFFFFFFFFu);
-        if (in[i].notify) {
-            xTaskNotifyGive(threads[i].handle);
+        t->at = in[i].at;
+        snap_stack(&in[i], i, &base, &size);
+        sp = (unsigned char*)(uintptr_t)t->at.sp;
+        used = (size_t)(MGS_STACK_TOP(base, size) - sp);
+        memcpy(keep, sp, used);
+        restore_at = 0;
+        if (in[i].is_main) {
+            t->handle = (TaskHandle_t)Mgs_MainTaskMake(restored_trampoline, t);
+        } else {
+            t->stack = base;
+            if (!t->tcb) {
+                t->tcb = heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL);
+            }
+            t->handle = !t->tcb ? NULL
+                                : xTaskCreateStaticPinnedToCore(restored_trampoline, "mgs_th", MGS_THREAD_STACK, t, 5,
+                                                                (StackType_t*)t->stack, t->tcb, 0);
+            t->made = t->handle != NULL;
+        }
+        if (!t->handle || !wait_blocked(t->handle, &restore_at, 1)) {
+            printf("[snapshot] slot %d: its task could not be made\n", i);
+            return 0;
+        }
+        memcpy(sp, keep, used);
+        /* it goes on, to its wait */
+        t->waits = 0;
+        xTaskNotifyGive(t->handle);
+        if (!wait_blocked(t->handle, &t->waits, waits)) {
+            printf("[snapshot] slot %d: its task did not get to its wait\n", i);
+            return 0;
+        }
+        t->forced = 0;
+        if (i == paused_thread) {
+            vTaskSuspend(t->handle); /* as Mgs_ThreadsPause leaves it */
         }
     }
-    /* parked threads go back to waiting on their notification: resumed,
-     * they return from the take, see nothing pending and take again. The
-     * paused one and any the tick had stopped mid-code stay suspended; the
-     * resume path (Mgs_ThreadsResume, thread_wake) handles those. */
-    for (i = 0; i < n && i < MGS_MAX_THREADS; i++) {
-        if (!in[i].in_use || !threads[i].handle) {
-            continue;
-        }
-        if (i == paused_thread || threads[i].forced) {
-            continue;
-        }
-        vTaskResume(threads[i].handle);
-    }
-    vTaskDelay(pdMS_TO_TICKS(5));
     return 1;
 }
+#else /* (no board of these has save states) */
+int Mgs_ThreadsSettled(void) { return 0; }
+int Mgs_ThreadsSnapshot(MgsThreadSnap* out, int n) { (void)out; (void)n; return 0; }
+int Mgs_ThreadsValid(const MgsThreadSnap* in, int n) { (void)in; (void)n; return 0; }
+size_t Mgs_ThreadsKeepBytes(void) { return 0; }
+void Mgs_ThreadsRemove(void) {}
+int Mgs_ThreadsRestore(const MgsThreadSnap* in, int n, void* keep) { (void)in; (void)n; (void)keep; return 0; }
+#endif
 
 /* for the save-state diagnostics: every slot's FreeRTOS state */
 void Mgs_ThreadsReport(const char* when) {

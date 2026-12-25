@@ -109,10 +109,10 @@ void psyz_log(unsigned int level, const char* file, unsigned int line,
 
 /* The game asks for "cdrom:\MGS\NAME;1"; map that onto a plain directory so a
  * PC run and a microSD run take the same path. */
-static const char* mgs_data_root = ".";
+static char mgs_data_root[256] = "."; /* (a copy: the caller's may go, and a save state has this one) */
 
 void Mgs_SetDataRoot(const char* path) {
-    if (path) mgs_data_root = path;
+    if (path) snprintf(mgs_data_root, sizeof mgs_data_root, "%s", path);
 }
 
 void Mgs_DataPath(const char* devname, char* out, unsigned n);
