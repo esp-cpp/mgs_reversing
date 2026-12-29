@@ -14,6 +14,15 @@ MENU_BAR_CONF gSnakeO2BarConfig_8009E600 = {"O2", {0x1F, 0x3F, 0xC0}, {0x1F, 0x7
 
 STATIC int gTakeDamageCounter_800AB5FC = 0;
 
+#ifdef __psyz
+// a bar whose name is in red: the console cleared the top bit of its address for
+// that, and no address has one here
+static int life_bar_red;
+#define BAR_IS_RED(bconf) life_bar_red
+#else
+#define BAR_IS_RED(bconf) (!((int)(bconf) & 0x80000000))
+#endif
+
 STATIC RECT rect_800AB600 = {960, 256, 50, 80};
 
 STATIC short coords_800AB600[2][2] = {{86, 72}, {44, 72}};
@@ -119,7 +128,7 @@ void menu_draw_bar(MenuPrim *prim, long x, long y, long rest, long now, long max
     // offset text by 4 pixels down
     text_config.ypos = y + 4;
 
-    if ( !((int)bconf & 0x80000000) )
+    if ( BAR_IS_RED(bconf) )
     {
         // Red flashing text when taking smoking or O2 damage
         text_config.color = 0x643030FF;
@@ -229,6 +238,9 @@ void menu_life_update_helper2_8003F30C(MenuPrim *prim, MenuMan_MenuBars *pBars)
     {
         --gTakeDamageCounter_800AB5FC;
         pBar = UNTAG_PTR(MENU_BAR_CONF, pBar); // pointer flag to make it render in red
+#ifdef __psyz
+        life_bar_red = 1;
+#endif
     }
 
     menu_draw_bar(prim,
@@ -238,6 +250,9 @@ void menu_life_update_helper2_8003F30C(MenuPrim *prim, MenuMan_MenuBars *pBars)
                   GM_SnakeCurrentHealth,
                   GM_SnakeMaxHealth,
                   pBar);
+#ifdef __psyz
+    life_bar_red = 0;
+#endif
 
     // If the oxygen bar is not full then draw it
     if (pBars->field_1_O2_hp)

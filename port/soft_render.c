@@ -42,7 +42,9 @@ u16 g_RawVram[VRAM_H * VRAM_W];
 #define SOFT_CLUT_CACHE
 #define SOFT_RASTER_RECIP      /* RV32: no 64-bit divide instruction */
 #define SOFT_RASTER_FLOAT_GRAD /* ...and the P4 has an FPU: gradients in float */
+#ifndef FRONT_PACKED /* (drawing front to back has no use for them, and that board no room) */
 #define SOFT_MIP_TEX           /* decimated texture copies for minified triangles */
+#endif
 /* SOFT_TILED_TEX (texture fetches from an 8x8-tiled shadow of VRAM): off.
  * It takes a v-walk from 185 to ~80 cycles per texel, but the game's
  * triangles are small and touch fresh cache lines either way, and the

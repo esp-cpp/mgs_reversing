@@ -199,9 +199,18 @@ int THING_Hzd_800C4820(HZD_SEG *find, int count, HZD_SEG *segs)
     return 0;
 }
 
+// whether what a C4 is on is a wall: the top bit of its address, which none has here
+#ifdef __psyz
+#define ON_WALL(data, tag, n_segs, segs) THING_Hzd_800C4820(data, n_segs, segs)
+#else
+#define ON_WALL(data, tag, n_segs, segs) ((int)(data) & (tag))
+#endif
+
 int THING_Hzd_800C4848(HZD_FLR *find, int count, HZD_FLR *flrs)
 {
+#ifndef __psyz // (no address has the top bit here)
     find = (HZD_FLR *)((int)find | 0x80000000);
+#endif
 
     for (; count > 0; count--, flrs++)
     {
@@ -227,7 +236,7 @@ void THING_Hzd_800C4874(int n_segs, HZD_SEG *segs, int n_flrs, HZD_FLR *flrs)
         {
             if (iter->actor)
             {
-                if ((int)iter->data & tag)
+                if (ON_WALL(iter->data, tag, n_segs, segs))
                 {
                     status = THING_Hzd_800C4820(iter->data, n_segs, segs);
                 }

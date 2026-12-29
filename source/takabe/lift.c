@@ -34,7 +34,11 @@ extern int      counter_8009F448;
 extern HITTABLE GM_C4Datas[C4_COUNT];
 extern HITTABLE GM_ClayDatas[8];
 
+#ifdef __psyz
+#define TAG(ptr, tag) ((void *)(ptr)) // (no address has the top bit here)
+#else
 #define TAG(ptr, tag) ((void *)((unsigned int)ptr | tag))
+#endif
 
 #define EXEC_LEVEL GV_ACTOR_USER
 

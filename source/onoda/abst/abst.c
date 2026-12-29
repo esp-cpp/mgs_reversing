@@ -1091,6 +1091,15 @@ static int GetResources(Work *work, int where)
     {
         work->field_2C4 = 12;
     }
+#ifdef __psyz
+    /* The US disc's log ends up with twelve lines here. One more than this many
+     * are made, and there is room for twelve: the next ones went over what is
+     * behind them, and the game stopped. */
+    if (work->field_2C4 > 11)
+    {
+        work->field_2C4 = 11;
+    }
+#endif
 
     for (i = 0; i < work->field_2C4 + 1; i++)
     {

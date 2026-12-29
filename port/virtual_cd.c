@@ -76,6 +76,7 @@ extern void Mgs_DataPath(const char* name, char* out, unsigned n);
 extern void Mgs_SpiBusTake(void);
 extern void Mgs_SpiBusGive(void);
 static void pf_start(void);    /* read-ahead task, defined with cd_fetch below */
+static void pf_room(void);
 static void pf_shutdown(void);
 /* Where the card keeps the disc files. The S3 boards mount at /sd; another
  * platform layer overrides this with its own mount point. */
@@ -124,6 +125,10 @@ static void cd_open_disc(int disc) {
         snprintf(path, sizeof(path), "%s/%s", root, cd_names[i]);
         f = fopen(path, "rb");
         if (f) {
+            /* (the C library's own buffer is as big as a cluster of the card,
+             * 16 KB or more for each file: everything here is read in whole
+             * sectors, ahead of time, and goes straight to where it is wanted) */
+            setvbuf(f, NULL, _IOFBF, CD_SECTOR);
             fseek(f, 0, SEEK_END);
             cd_sizes[i] = ftell(f);
             fseek(f, 0, SEEK_SET);
@@ -219,6 +224,7 @@ void Mgs_CdInit(void) {
     cd_ready = 1;
     cd_disc = 0;
     cd_disown();
+    pf_room(); /* (before the rasterizer takes what is left of the heap) */
     cd_open_disc(0);
 }
 
@@ -286,7 +292,9 @@ int CDBIOS_Reset(void) {
  * (a seek: a new stream, a stage load jump) reads directly and re-aims the
  * ring. The in-RAM files (cd_data) never needed this and bypass it. */
 
+#ifndef PF_SECTORS
 #define PF_SECTORS 192 /* 384 KB: about a second of stream at 2x speed */
+#endif
 #define PF_CHUNK 16    /* sectors per card read */
 
 static unsigned char* pf_buf;
@@ -392,13 +400,17 @@ static void pf_task_main(void* arg) {
     }
 }
 
+static void pf_room(void) {
+    if (!pf_buf) {
+        pf_buf = heap_caps_malloc((size_t)PF_SECTORS * CD_SECTOR, MALLOC_CAP_SPIRAM);
+    }
+}
+
 static void pf_start(void) {
     if (pf_task) {
         return;
     }
-    if (!pf_buf) {
-        pf_buf = heap_caps_malloc((size_t)PF_SECTORS * CD_SECTOR, MALLOC_CAP_SPIRAM);
-    }
+    pf_room();
     if (!pf_lock) pf_lock = xSemaphoreCreateMutex();
     if (!sd_lock) sd_lock = xSemaphoreCreateMutex();
     if (!pf_buf || !pf_lock || !sd_lock) {

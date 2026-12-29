@@ -9,6 +9,10 @@
 #include "game/map.h"   // for GM_IterHazard
 #include "psxdefs.h"    // for getScratchAddr2
 
+#ifdef __psyz
+int HZD_OnlineFloor; /* (libhzd.h) */
+#endif
+
 typedef struct SPAD_DATA
 {
     char    pad[4];
@@ -326,6 +330,9 @@ STATIC void TestSegment(HZD_SEG *seg, int a2, int a3)
                     } while (0);
 
                     *(HZD_SEG **)(SCRPAD_ADDR + 0x064) = seg;
+#ifdef __psyz
+                    HZD_OnlineFloor = 0;
+#endif
                     tmp3 = *(tmp5 - a2);
                     tmp3 <<= 8;
                     *(short *)(SCRPAD_ADDR + 0x068) = tmp6 | tmp4 | tmp3;
@@ -583,6 +590,9 @@ STATIC void TestFloor(HZD_FLR *floor)
         *(HZD_VEC *)(SCRPAD_ADDR + 0x054) = *(HZD_VEC *)(SCRPAD_ADDR + 0x04C);
         *(int *)(SCRPAD_ADDR + 0x05C) = length;
         *(HZD_FLR **)(SCRPAD_ADDR + 0x064) = UNTAG_PTR(HZD_FLR, floor);
+#ifdef __psyz
+        HZD_OnlineFloor = 1;
+#endif
     }
 }
 

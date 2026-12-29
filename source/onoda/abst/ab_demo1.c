@@ -1238,6 +1238,13 @@ static int GetResources(Work *work, int where)
     {
         work->field_2C8 = 12;
     }
+#ifdef __psyz
+    // (one more is made, and there is room for twelve: as in abst.c)
+    if (work->field_2C8 > 11)
+    {
+        work->field_2C8 = 11;
+    }
+#endif
 
     for (i = 0; i < work->field_2C8 + 1; i++)
     {

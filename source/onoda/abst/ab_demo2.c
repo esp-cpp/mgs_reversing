@@ -1579,6 +1579,13 @@ static int GetResources(Work *work, int where)
     {
         work->field_320 = 24;
     }
+#ifdef __psyz
+    // (one more is made, and there is room for 24: as in abst.c)
+    if (work->field_320 > 23)
+    {
+        work->field_320 = 23;
+    }
+#endif
 
     for (i = 0; i < work->field_320 + 1; i++)
     {

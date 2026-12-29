@@ -16,6 +16,16 @@
 
 #define EXEC_LEVEL GV_ACTOR_AFTER2
 
+// A sight's primitives come from the disc as the console's GPU takes them: a tag
+// with the length in its top byte, then the words. That is how they are kept and
+// moved here. psyz has the length in a word of its own behind the tag, so what is
+// drawn there is a copy (SendPrim).
+#ifdef __psyz
+#define SIGHT_CODE(p) (((u_char *)(p))[7])
+#else
+#define SIGHT_CODE(p) getcode(p)
+#endif
+
 typedef struct SightPrimOffsetIndices
 {
     char indices[4];
@@ -91,6 +101,9 @@ typedef struct _Work
     int                       field_54_maybeFlags;
     unsigned short            clock;
     short                     field_5A_maybeFlags;
+#ifdef __psyz
+    u_long                   *sentDoubleBuffer[2]; // the copies to draw
+#endif
 } Work;
 
 /*---------------------------------------------------------------------------*/
@@ -170,7 +183,7 @@ static void sight_800711C0(Work *work, int frameCount, void *primitive, int prim
     primOffsetIndices += primOffsetIndicesIndex - 1;
     indices = primOffsetIndices->indices;
 
-    code = getcode(primitive);
+    code = SIGHT_CODE(primitive);
     gouraudShaded = (code >> 2) & 4;
     step = gouraudShaded + 4;
 
@@ -236,7 +249,7 @@ static void sight_act_helper_80071320(Work *work, void *targetPrim, short *xyOff
         primBuf = work->primitiveBufferInfo->primitiveBuffer;
         copiedPrim = primBuf + primOffset;
 
-        code = getcode(targetPrim);
+        code = SIGHT_CODE(targetPrim);
         gouraudShaded = (code >> 4) & 1;
 
         tag = *(int *)copiedPrim;
@@ -359,8 +372,29 @@ static void sight_act_helper_80071498(SightTextPseudoPrim *textPrim)
 
 /*---------------------------------------------------------------------------*/
 
+#ifdef __psyz
+// adds a copy of a primitive, in psyz's form, to the list; returns what is behind it
+static u_long *SendPrim(u_long *ot, u_long *copy, void *primitive)
+{
+    u_int *words = (u_int *)primitive;
+    int    len = words[0] & 0xff;
+    int    i;
+
+    setlen(copy, len);
+    for (i = 1; i <= len; i++)
+    {
+        copy[1 + i] = words[i];
+    }
+    addPrim(ot, copy);
+    return copy + 2 + len;
+}
+#endif
+
 static void Act(Work *work)
 {
+#ifdef __psyz
+    u_long                   *sent;
+#endif
     SightPrimitiveBufferInfo *primBufInfo;
     SightPrimBufInfoStruct   *ancillaryInfo;
     int                       primCount;
@@ -411,6 +445,9 @@ static void Act(Work *work)
     ancillaryInfo = primBufInfo->ancillaryInfo;
 
     tPageBuf = work->tPageDoubleBuffer[GV_Clock];
+#ifdef __psyz
+    sent = work->sentDoubleBuffer[GV_Clock];
+#endif
 
     frameCount = work->frameCount;
     field30 = work->field_30;
@@ -501,9 +538,13 @@ static void Act(Work *work)
         {
             if (!(dword_8009F608 & 1) && !(GM_PlayerStatus & PLAYER_NOT_SIGHT))
             {
+#ifdef __psyz
+                sent = SendPrim(ot, sent, offsetPrimBuf);
+#else
                 addPrim(ot, offsetPrimBuf);
+#endif
             }
-            code = getcode(offsetPrimBuf);
+            code = SIGHT_CODE(offsetPrimBuf);
             if ((code & 2) != 0) // Checking for semi-transparency.
             {
                 SetDrawTPage(tPageBuf, 0, 1, ancField1Shifted << 5);
@@ -537,6 +578,13 @@ static void Die(Work *work)
     {
         GV_DelayedFree(*work->tPageDoubleBuffer);
     }
+
+#ifdef __psyz
+    if (*work->sentDoubleBuffer)
+    {
+        GV_DelayedFree(*work->sentDoubleBuffer);
+    }
+#endif
 
     if ((0 < dword_8009F600) && (--dword_8009F600 == 0))
     {
@@ -584,6 +632,14 @@ static int GetResources(Work *work, int hashedFileName, short *itemEquippedIndic
     SightPrimOffsetInfo    *primOffsetInfo;
     char                    offsetIndicesIndex;
 
+#ifdef __psyz
+    int     sentWords = 0;
+    u_long *sentMem;
+
+    work->tPageDoubleBuffer[0] = NULL; // (Die looks at them, also after a failure in here)
+    work->sentDoubleBuffer[0] = NULL;
+#endif
+
     flags = work->field_54_maybeFlags;
     cacheId = GV_CacheID(hashedFileName, 's');
     info = (SightPrimitiveBufferInfo *)GV_GetCache(cacheId);
@@ -628,6 +684,9 @@ static int GetResources(Work *work, int hashedFileName, short *itemEquippedIndic
             if (tag != 0xff)
             {
                 *(((char *)currentPrimitive) + 3) = tag;
+#ifdef __psyz
+                sentWords += 2 + (tag & 0xff);
+#endif
             }
 
             if ((flags & 2) == 0)
@@ -643,7 +702,7 @@ static int GetResources(Work *work, int hashedFileName, short *itemEquippedIndic
                 }
             }
 
-            code = getcode(currentPrimitive);
+            code = SIGHT_CODE(currentPrimitive);
 
             if ((code & 2) != 0)
             {
@@ -692,6 +751,19 @@ static int GetResources(Work *work, int hashedFileName, short *itemEquippedIndic
             work->tPageDoubleBuffer[0] = tPageMem;
             work->tPageDoubleBuffer[1] = tPageMem + tPageCount;
         }
+
+#ifdef __psyz
+        if (sentWords != 0)
+        {
+            sentMem = (u_long *)GV_Malloc(sentWords * 2 * sizeof(u_long));
+            if (sentMem == NULL)
+            {
+                return -1;
+            }
+            work->sentDoubleBuffer[0] = sentMem;
+            work->sentDoubleBuffer[1] = sentMem + sentWords;
+        }
+#endif
 
         work->field_40 = tPageCount;
         work->xyOffsetBuffer = xyOffsetBuffer;
