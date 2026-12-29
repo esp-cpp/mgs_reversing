@@ -473,6 +473,15 @@ void Mgs_StartVblank(void) {
         extern void Psyz_GpuFront(int on);
         Psyz_GpuFront(1); /* a list front to back: each opaque pixel once */
 #endif
+#ifdef FRONT_PACKED
+        { /* what the arena leaves of the platform's block: for copies of textures */
+            extern void* Mgs_ArenaSpare(size_t* bytes);
+            extern void Psyz_GpuFrontSpare(void* p, size_t bytes);
+            size_t bytes = 0;
+            void* const spare = Mgs_ArenaSpare(&bytes);
+            Psyz_GpuFrontSpare(spare, bytes);
+        }
+#endif
         Psyz_GpuWorkerStart();
     }
     if (xTaskCreatePinnedToCoreWithCaps(vblank_tick_task, "mgs_vbl", 4096, NULL,

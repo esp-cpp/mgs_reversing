@@ -14,6 +14,13 @@
 #include "common.h"
 #include "mts/mts.h"
 
+#ifdef __psyz
+/* the BIOS's (romio.h), which the card's open() looks for: the C library's own
+ * may be another (picolibc's is 0x40), and then no save was ever made */
+#undef O_CREAT
+#define O_CREAT 0x0200
+#endif
+
 STATIC int memcard_initialized = FALSE;
 
 extern long             gHardware_end_io;

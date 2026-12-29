@@ -539,8 +539,14 @@ static void JpegTryCompressFrame(Work *work)
         work->field_80 = 2;
 
         // Not matching with a pointer to the global array
+#ifdef __psyz
+        // (the same places in the memory the port has for them, libgv.h)
+        work->field_84 = (char *)PACK_ADDR1;
+        work->field_88 = (char *)PACK_ADDR1 - 0x10000;
+#else
         work->field_84 = (char *)0x801B1000;
         work->field_88 = (char *)0x801A1000;
+#endif
 
         work->field_8C_size = JpegCompressFrame(work, &rect, q_scale);
         printf("%d try q_scale = %d size = %d\n", iteration, q_scale, work->field_8C_size);

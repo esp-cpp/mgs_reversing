@@ -216,7 +216,25 @@ void menu_radio_draw_face_helper3_800487DC(menu_chara_struct *pStru, int idx)
     // It looks like this is a trick to quickly get
     // a pseudorandom noise. But, maybe this match is not correct
     // and 0x80010000 should not be hardcoded.
+#ifdef __psyz
+    /* On the console that is the game's own code. Here the address is nothing
+     * of the game's: flash on the ESP32-P4, and nothing at all on the ESP32-S3,
+     * where reading it ends the game. So: noise made for it. */
+    {
+        static u_int noise[26 * 89 / 2];
+        u_int x = rand() * 2 + 1;
+        int i;
+        for (i = 0; i < 26 * 89 / 2; i++) {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            noise[i] = x;
+        }
+        LoadImage(&rect, (u_long *)noise);
+    }
+#else
     LoadImage(&rect, (u_long *)(0x80010000 + (rand() % 32) * 0x2000 + GV_Clock * 0x1000));
+#endif
 }
 
 void menu_radio_draw_face_helper4_80048868(MenuPrim *prim, menu_chara_struct_sub *a2, int idx)

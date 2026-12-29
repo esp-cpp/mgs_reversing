@@ -22,6 +22,19 @@ char *GCL_GetNextValue( char *top, int *type_p, int *value_p )
     int type, size;
     unsigned char *p;
 
+#ifdef __psyz
+    /* Nothing more to read: on the console address 0 is memory, which begins
+     * with a 0, GCL_END. (The option screen asks for more texts than the US
+     * disc's script has.) */
+    if ( top == NULL )
+    {
+        *type_p = GCL_END;
+        *value_p = 0;
+        next_str_ptr = NULL;
+        return NULL;
+    }
+#endif
+
     p = (unsigned char *)top;
     type = *p;
     p++;
@@ -204,6 +217,10 @@ char *GCL_GetString( char *ptr )
 
 char *GCL_NextStr( void )
 {
+#ifdef __psyz
+    if ( next_str_ptr == NULL ) return NULL; /* (as above) */
+#endif
+
     if ( *next_str_ptr == GCL_END || *next_str_ptr == GCL_OPTION )
     {
         return NULL;
