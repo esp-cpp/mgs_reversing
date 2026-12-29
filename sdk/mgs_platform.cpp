@@ -331,14 +331,63 @@ int PadSetActAlign(int port, char *data) {
   return 0;
 }
 
+#if CONFIG_IDF_TARGET_ESP32S3
+// The ESP32-S3-BOX's pad has no shoulder buttons, and without L2 and R2 there
+// are no items and weapons. SELECT is a shift for them:
+//   SELECT + left / right   the item / weapon window (L2 / R2), for as long as
+//                           SELECT is held: up and down choose, letting go takes it
+//   SELECT + B / A          L1 / R1 (the item / weapon before, and leaning)
+//   SELECT by itself        itself, the codec, when it is let go
+static unsigned shifted(GamepadState &s) {
+  static bool held = false, used = false, opening = false;
+  static unsigned window = 0;
+  static int tap = 0; // vertical blanks SELECT is still told for: the game may look at each fifth only
+  unsigned pressed = 0;
+  if (s.select) {
+    if (!held) {
+      held = true;
+      used = false;
+      window = 0;
+    }
+    if (!window && (s.left || s.right)) {
+      window = s.left ? 0x0001 : 0x0002;
+      opening = used = true;
+    }
+    if (window) {
+      pressed |= window;
+      opening = opening && (s.left || s.right);
+      if (opening) { // (the press that opened it is none in it)
+        s.left = s.right = false;
+      }
+    } else if (s.a || s.b) {
+      pressed |= (s.b ? 0x0004 : 0) | (s.a ? 0x0008 : 0);
+      used = true;
+      s.a = s.b = false;
+    }
+    s.select = false;
+  } else if (held) {
+    held = false;
+    tap = used ? 0 : 12;
+  }
+  if (tap > 0) {
+    tap--;
+    pressed |= 0x0100;
+  }
+  return pressed;
+}
+#endif
+
 // called by the vblank tick (port/esp32_vblank.c) right before the mts
 // callback, so the frame the game parses this field is this field's state
 void Mgs_PadsUpdate(void) {
   if (!mgs_pad_buf[0]) {
     return;
   }
-  const auto s = Tab5Emu::get().gamepad_state();
+  auto s = Tab5Emu::get().gamepad_state();
   unsigned pressed = 0;
+#if CONFIG_IDF_TARGET_ESP32S3
+  pressed |= shifted(s);
+#endif
   if (s.left) pressed |= 0x8000;
   if (s.down) pressed |= 0x4000;
   if (s.right) pressed |= 0x2000;

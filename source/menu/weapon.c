@@ -850,6 +850,13 @@ RPK_ITEM **menu_rpk_init_8003DD1C(const char *pFileName)
     item = rpk->items;
     for (i = 0; i < count; i++)
     {
+#ifdef __psyz
+        // (a stage that starts the menu once more: they are pointers already)
+        if ((void *)*item >= (void *)data)
+        {
+            break;
+        }
+#endif
         OffsetToPointer(item, data);
         item++;
     }
