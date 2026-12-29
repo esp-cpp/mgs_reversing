@@ -191,6 +191,15 @@ int HZD_GetRoute( HZD_HDL *hzd, int zone1, int zone2 );
 /* online.c */
 int HZD_OnlineHazardCheck( HZD_HDL *hzd, SVECTOR *from, SVECTOR *to, int chk_flag, int seg_flag );
 void *HZD_GetOnlineHazard( void );
+/* Is what HZD_GetOnlineHazard() gives, after a check, a wall (HZD_SEG)? Else it
+ * is a floor (HZD_FLR). The console has the top bit of a floor's address cleared:
+ * its memory is at both addresses. Here an address has no bit to spare. */
+#ifdef __psyz
+extern int HZD_OnlineFloor; /* the last hit was a floor's */
+#define HZD_IS_WALL( hzd ) ( !HZD_OnlineFloor )
+#else
+#define HZD_IS_WALL( hzd ) ( (int)( hzd ) & 0x80000000 )
+#endif
 int HZD_GetOnlineHazardAtr( void );
 void HZD_GetOnlineVector( SVECTOR *vect_ptr );
 void HZD_GetOnlinePoint( SVECTOR *ptp_ptr );

@@ -935,6 +935,29 @@ int Elevator_800DA464(Work *work, void *ptr)
     int      i;
     HZD_FLR *floor;
 
+#ifdef __psyz
+    // (no address has the top bit here: it is in one list or the other)
+    wall = work->walls;
+    for (i = work->n_walls; i > 0; i--, wall++)
+    {
+        if (wall == ptr)
+        {
+            return 1;
+        }
+    }
+
+    floor = work->floors;
+    for (i = work->n_floors; i > 0; i--, floor++)
+    {
+        if (floor == ptr)
+        {
+            return 1;
+        }
+    }
+
+    return 0;
+#endif
+
     if ((int)ptr & 0x80000000)
     {
         wall = work->walls;

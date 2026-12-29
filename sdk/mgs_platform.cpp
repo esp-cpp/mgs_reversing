@@ -88,8 +88,8 @@ void audio_task(void *) {
     if (last_pull && t0 - last_pull > 8000) {
       late_pulls++; // starved: >8 ms between finishing one chunk and starting the next
     }
-    // (a firmware that waits for room takes it all at once; one that does not,
-    // the box's, takes what fits: the rest a little later, for 30 ms at most)
+    // (a firmware that waits for room, the Tab5's, takes it all at once; one that
+    // does not, the box's, takes what fits: the rest a little later, for 30 ms at most)
     size_t played = 0;
     for (int wait = 0; wait <= 15 && !g_audio_stop.load(); wait++) {
       played += emu.play_audio(reinterpret_cast<const uint8_t *>(buf) + played, sizeof(buf) - played);

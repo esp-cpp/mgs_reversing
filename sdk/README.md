@@ -10,7 +10,7 @@ card. The same source is for both boards:
 | Textures while drawing | unpacked copies, a byte a texel | copies as in VRAM (`FRONT_PACKED`) |
 | Drawing loops | C | assembler for the S3, in internal RAM |
 | In internal RAM | the tasks' control blocks | also 43 KB of code: drawing, 3D maths, sound |
-| Clearing, colours | 2D engine, vector unit | the CPU |
+| Colours for the display | vector unit | the CPU |
 | Read ahead of the disc | 384 KB | 128 KB |
 | L2 / R2, the item and weapon windows | on its pads | SELECT held, and left / right |
 | Save states | yes | not yet (`port/esp32_context.c` has no Xtensa part) |
@@ -47,3 +47,10 @@ The code is Metal Gear Solid Integral's, the disc the US version's. Where the ga
 console went on, since every address of its memory is readable. These boards stop, so the port has a check
 (`#ifdef __psyz`): the option screen's texts, the mission log's lines, the noise on a codec portrait, and the memory
 the camera item packs its photo in.
+
+The console also has all of its memory at two addresses, and the game marks things with the top bit of an
+address: a floor and not a wall, a life bar in red. No address has a bit to spare here, so the port keeps those marks
+beside it (`HZD_IS_WALL`, `BAR_IS_RED`).
+
+The sights (rifle, Stinger, binoculars, goggles) come from the disc as finished drawing commands. psyz's have a word
+more, so `source/thing/sight.c` draws translated copies.

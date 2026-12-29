@@ -72,8 +72,8 @@ set_property(SOURCE ${MGS_ROOT}/source/main/main.c APPEND PROPERTY COMPILE_DEFIN
 set(CHIP_SOURCES)
 set(FAST)
 if(EMU_SDK_TARGET STREQUAL "esp32s3")
-  # 8 MB of PSRAM, and some 41 KB of internal RAM for code (a core that asks for
-  # more gets none):
+  # 8 MB of PSRAM, and internal RAM for some 43 KB of code (if there is not enough for
+  # all that a core asks for, none of it goes there: the loader's log says so):
   # - textures as large as in VRAM (FRONT_PACKED), and their loops, in assembler,
   #   in internal RAM; smaller arenas for the drawing, whose stacks are internal RAM
   # - what the game and the sound do most is in internal RAM, too
