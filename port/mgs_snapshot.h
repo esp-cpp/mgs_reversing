@@ -20,6 +20,7 @@
 #define MGS_SNAPSHOT_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,14 +29,30 @@ extern "C" {
 /* keep this range of a game-region static as it is across a restore */
 void Mgs_SnapshotPreserve(void* p, size_t n);
 
-/* where a thread goes on: the registers a call keeps (port/esp32_context.c) */
+/* where a thread goes on: the registers a call keeps (port/esp32_context.c).
+ * Mgs_ContextSave returns 0, and 1 when a task goes on from there
+ * (Mgs_ContextGo), in the function that called it, which must not have returned. */
+#if defined(__XTENSA__)
+/* (the registers are in windows: the C library's setjmp has those of all callers
+ * written to the stack, and notes its caller's own, with its stack pointer second
+ * and the return address last. Floats are nobody's over a call. By its name only:
+ * the game's <setjmp.h> is the PSX's. And a macro, as the function that waits
+ * must be the one that calls it) */
+typedef struct {
+    unsigned regs[17];
+} MgsContext;
+int Mgs_Setjmp(unsigned* regs) __asm__("setjmp") __attribute__((returns_twice));
+#define Mgs_ContextSave(c) Mgs_Setjmp((c)->regs)
+#define MGS_CONTEXT_SP(c) ((unsigned char*)(uintptr_t)(c)->regs[1])
+#else
 typedef struct {
     unsigned ra, sp, s[12];
     unsigned fs[12]; /* (floats) */
     unsigned fcsr;
 } MgsContext;
-/* returns 0, and 1 when a task goes on from there (Mgs_ContextGo) */
 int Mgs_ContextSave(MgsContext* c) __attribute__((returns_twice));
+#define MGS_CONTEXT_SP(c) ((unsigned char*)(uintptr_t)(c)->sp)
+#endif
 void Mgs_ContextGo(const MgsContext* c) __attribute__((noreturn));
 /* fn(arg), which does not return, with the stack pointer at `sp` */
 void Mgs_ContextCall(void (*fn)(void*), void* arg, void* sp) __attribute__((noreturn));

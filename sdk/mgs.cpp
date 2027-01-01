@@ -571,13 +571,27 @@ std::vector<SnapRegion> snapshot_regions() {
   };
 }
 
-// Memory to or from a state's file, through `buf` (kChunkBytes): `sum` is then of
-// what is in the file, whatever a task may do to the memory meanwhile.
-constexpr size_t kChunkBytes = 65536;
-bool io_chunked(FILE *f, void *p, size_t n, bool writing, uint8_t *buf, uint32_t &sum) {
+// Memory to or from a state's file, through a buffer: `sum` is then of what is in
+// the file, whatever a task may do to the memory meanwhile.
+struct Buffer {
+  uint8_t *data{nullptr};
+  size_t size{0}; // (a multiple of 4)
+};
+// 64 KB, or what the heap has: on the ESP32-S3 the game leaves it little. With
+// `more` bytes after it
+Buffer io_buffer(size_t more) {
+  for (size_t size = 65536; size >= 8192; size /= 2) {
+    if (auto *p = static_cast<uint8_t *>(heap_caps_malloc(size + more, MALLOC_CAP_SPIRAM))) {
+      return {p, size};
+    }
+  }
+  return {};
+}
+bool io_chunked(FILE *f, void *p, size_t n, bool writing, const Buffer &buffer, uint32_t &sum) {
   auto *b = static_cast<uint8_t *>(p);
+  auto *const buf = buffer.data;
   while (n > 0) {
-    const size_t chunk = n > kChunkBytes ? kChunkBytes : n;
+    const size_t chunk = n > buffer.size ? buffer.size : n;
     if (writing) {
       memcpy(buf, b, chunk);
     } else if (fread(buf, 1, chunk, f) != chunk) {
@@ -615,10 +629,6 @@ constexpr const char *kNotNow = "The game is not ready for it: try again in a mo
 constexpr const char *kOtherVersion = "It is from another version of Metal Gear Solid for this device.";
 constexpr const char *kDamaged = "Its file is damaged.";
 constexpr const char *kNoMemory = "There is not enough memory.";
-#if !defined(__riscv)
-// (a waiting thread's registers cannot be noted there yet: port/esp32_context.c)
-constexpr const char *kNoStates = "This game has no save states on this device yet. Save in the game: call Mei Ling on the codec, 140.96.";
-#endif
 constexpr const char *kStopped = "The game cannot go on after a state that was only loaded in part: quit and start it again.";
 // For a state, every thread of the paused game must be where one can hold it
 // (Mgs_ThreadsSettled), and none in the middle of something when a load ends
@@ -642,9 +652,6 @@ const char *state_error() { return g_state_error; }
 
 bool save_state(const std::string &path) {
   g_state_error = nullptr;
-#if !defined(__riscv)
-  return refuse(kNoStates);
-#endif
 #if defined(CONFIG_MGS_ENGINE)
   if (!g_initialized || !g_paused || g_broken) {
     logger.error("save state: {}", g_broken ? "half a state was loaded, there is no game to save" : "the game must be paused");
@@ -673,8 +680,8 @@ bool save_state(const std::string &path) {
     return refuse(kNotNow);
   }
   layout_signature(h.layout);
-  auto *buf = static_cast<uint8_t *>(heap_caps_malloc(kChunkBytes, MALLOC_CAP_SPIRAM));
-  if (!buf) {
+  const Buffer buf = io_buffer(0);
+  if (!buf.data) {
     return refuse(kNoMemory);
   }
   // (to a file of its own first: the slot's old state stays until this one is whole)
@@ -682,7 +689,7 @@ bool save_state(const std::string &path) {
   FILE *f = fopen(part.c_str(), "wb");
   if (!f) {
     logger.error("save state: cannot open {}", part);
-    heap_caps_free(buf);
+    heap_caps_free(buf.data);
     return refuse("The SD card could not be written.");
   }
   uint32_t sum = 0;
@@ -694,7 +701,7 @@ bool save_state(const std::string &path) {
   }
   ok = ok && fwrite(&sum, 1, sizeof sum, f) == sizeof sum;
   ok = fclose(f) == 0 && ok;
-  heap_caps_free(buf);
+  heap_caps_free(buf.data);
   if (ok) {
     remove(path.c_str());
     ok = rename(part.c_str(), path.c_str()) == 0;
@@ -711,9 +718,6 @@ bool save_state(const std::string &path) {
 
 bool load_state(const std::string &path) {
   g_state_error = nullptr;
-#if !defined(__riscv)
-  return refuse(kNoStates);
-#endif
 #if defined(CONFIG_MGS_ENGINE)
   if (!g_initialized || !g_paused) {
     logger.error("load state: the game must be paused");
@@ -796,13 +800,13 @@ bool load_state(const std::string &path) {
   for (const auto &[p, n] : g_preserve) {
     kept_bytes += n;
   }
-  auto *buf = static_cast<uint8_t *>(heap_caps_malloc(kChunkBytes + keep_bytes + kept_bytes, MALLOC_CAP_SPIRAM));
-  if (!buf) {
+  const Buffer buf = io_buffer(keep_bytes + kept_bytes);
+  if (!buf.data) {
     logger.error("load state: no memory");
     fclose(f);
     return refuse(kNoMemory);
   }
-  uint8_t *const keep = buf + kChunkBytes;
+  uint8_t *const keep = buf.data + buf.size;
   uint8_t *const kept = keep + keep_bytes;
   Psyz_GpuSync();
   // The platform's tasks go on with this run's handles, which the image
@@ -835,7 +839,7 @@ bool load_state(const std::string &path) {
   Mgs_SetDataRoot(data_root().c_str());
   Mcd_SetPath(0, g_config.memory_card.c_str());
   if (!ok) {
-    heap_caps_free(buf);
+    heap_caps_free(buf.data);
     Mgs_CdReleaseReadAhead();
     logger.error("load state: {} is damaged (sum {:08x}, {:08x} in the file) or could not be read; the game cannot go on",
                  path, sum, file_sum);
@@ -843,7 +847,7 @@ bool load_state(const std::string &path) {
     return refuse(kStopped);
   }
   const bool threads_ok = Mgs_ThreadsRestore(h.threads, MGS_SNAPSHOT_THREADS, keep);
-  heap_caps_free(buf);
+  heap_caps_free(buf.data);
   if (!threads_ok) {
     Mgs_CdReleaseReadAhead();
     logger.error("load state: the game's threads could not be restored; the game cannot go on");

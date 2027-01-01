@@ -1,6 +1,7 @@
-/* A thread's registers, noted and taken up again (mgs_snapshot.h): setjmp and
- * longjmp of the port's own, whose layout a save state can hold. gp and tp are
- * the firmware's and the task's, and stay. */
+/* A thread's registers, noted and taken up again (mgs_snapshot.h). On RISC-V by
+ * a setjmp and longjmp of the port's own, whose layout a save state can hold; gp
+ * and tp are the firmware's and the task's, and stay. On Xtensa by the C
+ * library's. */
 #include <stddef.h>
 #include "mgs_snapshot.h"
 
@@ -85,5 +86,19 @@ __attribute__((naked, noinline)) void Mgs_ContextCall(void (*fn)(void*), void* a
         "li ra, 0\n"
         "li s0, 0\n"
         "jr t0\n");
+}
+#elif defined(__XTENSA__)
+/* (the C library's; an emulator-SDK core's is the SDK's own, which no interrupt
+ * can disturb) */
+void Mgs_Longjmp(const unsigned* regs, int value) __asm__("longjmp") __attribute__((noreturn));
+
+__attribute__((noinline)) void Mgs_ContextGo(const MgsContext* c) { Mgs_Longjmp(c->regs, 1); }
+
+__attribute__((noinline)) void Mgs_ContextCall(void (*fn)(void*), void* arg, void* sp) {
+    register void* first __asm__("a10") = arg;
+    /* (movsp: this function's caller's registers, saved below the stack pointer,
+     * come along) */
+    __asm__ volatile("movsp a1, %0\n\tcallx8 %1" : : "a"((uintptr_t)sp & ~(uintptr_t)15), "a"(fn), "a"(first) : "memory");
+    __builtin_unreachable();
 }
 #endif
