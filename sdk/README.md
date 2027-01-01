@@ -13,7 +13,7 @@ card. The same source is for both boards:
 | Colours for the display | vector unit | the CPU |
 | Read ahead of the disc | 384 KB | 128 KB |
 | L2 / R2, the item and weapon windows | on its pads | SELECT held, and left / right |
-| Save states | yes | not yet (`port/esp32_context.c` has no Xtensa part) |
+| Save states | yes | yes |
 
 The game's own saves (Mei Ling, 140.96 on the codec) work on both.
 

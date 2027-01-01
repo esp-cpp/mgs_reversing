@@ -45,11 +45,7 @@
  * real prize is per-task sizing -- five of these could run on 4 KB and free
  * ~80 KB -- but that needs the slot-to-thread mapping to be known at creation
  * time, which it is not yet. */
-#if defined(__riscv)
 #define MGS_THREAD_STACK (16384 + 1024) /* (the last of it is the firmware's: MGS_STACK_TOP) */
-#else
-#define MGS_THREAD_STACK 16384
-#endif
 
 typedef struct {
     TaskHandle_t handle;
@@ -110,12 +106,10 @@ static volatile int change_in_flight;
  * exception is a thread the tick stopped mid-code (ChangeThFromISR): that one
  * is not parked and is resumed the FreeRTOS way, see MgsThread::forced. */
 static __attribute__((noinline)) void thread_park(MgsThread* t) {
-#if defined(__riscv)
     /* (a restored thread goes on here, too: it waits for its turn, then
      * returns to who called this in the state) */
     Mgs_ContextSave(&t->at);
     t->waits = WAITS;
-#endif
     /* a suspend/resume by the menu around a parked task makes the take return
      * 0 without a notification: wait again */
     while (ulTaskNotifyTake(pdTRUE, portMAX_DELAY) == 0) {
@@ -152,14 +146,12 @@ static void thread_body(void* arg) {
 /* the firmware takes more of a stack than MGS_STACK_TOP leaves it: no states */
 static int no_states;
 void Mgs_ThreadStart(void (*fn)(void*), void* arg, void* base, size_t size) {
-#if defined(__riscv)
     unsigned char* top = MGS_STACK_TOP(base, size);
     if ((unsigned char*)__builtin_frame_address(0) >= top + 64) {
         Mgs_ContextCall(fn, arg, top);
     }
     no_states = 1;
     printf("[thread] this firmware needs more of a stack: no save states\n");
-#endif
     fn(arg);
 }
 
@@ -471,13 +463,11 @@ long ChangeThFromISR(unsigned long thread) {
  * Asleep, it leaves the CPU to the helper; the tick stops it as before
  * (ChangeThFromISR) when a task is to run. */
 void Mgs_TaskSleepForever(void) {
-#if defined(__riscv)
     if (current_thread >= 0) {
         MgsThread* t = &threads[current_thread];
         Mgs_ContextSave(&t->at);
         t->waits = SLEEPS;
     }
-#endif
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
@@ -568,10 +558,9 @@ int Mgs_ThreadStackRegion(int i, void** base, size_t* size) {
     return *base != NULL;
 }
 
-#if defined(__riscv)
 /* The room under a waiting thread's registers that its wait takes, in the
  * firmware (and an interrupt's frame): a restore needs it, too. */
-#define WAIT_ROOM 1024
+#define WAIT_ROOM 1536
 
 /* Must run paused. The idle thread has the turn then, and all others wait for
  * theirs (one that was just given it looks as if it waited, too, but its wake
@@ -635,7 +624,7 @@ static void snap_stack(const MgsThreadSnap* t, int i, unsigned char** base, size
 int Mgs_ThreadsValid(const MgsThreadSnap* in, int n) {
     int i, count = 0, mains = 0;
     for (i = 0; i < n && i < MGS_MAX_THREADS; i++) {
-        unsigned char *base, *sp = (unsigned char*)(uintptr_t)in[i].at.sp;
+        unsigned char *base, *sp = MGS_CONTEXT_SP(&in[i].at);
         size_t size;
         if (!in[i].in_use) {
             continue;
@@ -681,7 +670,7 @@ static void restored_body(void* arg) {
     Mgs_ContextGo(&t->at);
 }
 static void restored_trampoline(void* arg) {
-    Mgs_ContextCall(restored_body, arg, (void*)(uintptr_t)(((MgsThread*)arg)->at.sp - 64));
+    Mgs_ContextCall(restored_body, arg, MGS_CONTEXT_SP(&((MgsThread*)arg)->at) - 64);
 }
 static int wait_blocked(TaskHandle_t task, volatile int* flag, int value) {
     int k;
@@ -712,7 +701,7 @@ int Mgs_ThreadsRestore(const MgsThreadSnap* in, int n, void* keep) {
         }
         t->at = in[i].at;
         snap_stack(&in[i], i, &base, &size);
-        sp = (unsigned char*)(uintptr_t)t->at.sp;
+        sp = MGS_CONTEXT_SP(&t->at);
         used = (size_t)(MGS_STACK_TOP(base, size) - sp);
         memcpy(keep, sp, used);
         restore_at = 0;
@@ -747,14 +736,6 @@ int Mgs_ThreadsRestore(const MgsThreadSnap* in, int n, void* keep) {
     }
     return 1;
 }
-#else /* (no board of these has save states) */
-int Mgs_ThreadsSettled(void) { return 0; }
-int Mgs_ThreadsSnapshot(MgsThreadSnap* out, int n) { (void)out; (void)n; return 0; }
-int Mgs_ThreadsValid(const MgsThreadSnap* in, int n) { (void)in; (void)n; return 0; }
-size_t Mgs_ThreadsKeepBytes(void) { return 0; }
-void Mgs_ThreadsRemove(void) {}
-int Mgs_ThreadsRestore(const MgsThreadSnap* in, int n, void* keep) { (void)in; (void)n; (void)keep; return 0; }
-#endif
 
 /* for the save-state diagnostics: every slot's FreeRTOS state */
 void Mgs_ThreadsReport(const char* when) {
