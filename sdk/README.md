@@ -17,6 +17,10 @@ card. The same source is for both boards:
 
 The game's own saves (Mei Ling, 140.96 on the codec) work on both.
 
+**Save states** are the memory of the running program, so they load only in the program that wrote them. The same
+sources give the same `mgs.core`, wherever it is built: states stay good until the code, the tools or the settings
+change.
+
 ## Building
 
 ```sh
