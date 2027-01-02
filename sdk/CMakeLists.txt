@@ -106,5 +106,5 @@ emu_sdk_add_core(mgs
   INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include" "${CMAKE_CURRENT_LIST_DIR}" "${CMAKE_CURRENT_LIST_DIR}/shim"
                ${MGS_ROOT}/source ${MGS_ROOT}/source/include ${PSYZ}/include ${PSYZ}/src
   DEFINITIONS CONFIG_MGS_ENGINE=1 CONFIG_MGS_PPA_FILL=1 PSYZ_SOFT_FRONT=1
-              "CONFIG_MGS_START_STAGE=\"${MGS_START_STAGE}\"" "MGS_CORE_VERSION=\"${version}\""
+              "CONFIG_MGS_START_STAGE=\"${MGS_START_STAGE}\""
   OPTIONS $<$<COMPILE_LANGUAGE:CXX>:-Wno-error>)

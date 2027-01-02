@@ -98,7 +98,9 @@ const sdk::CoreInfo s_info = {
     .size = sizeof(sdk::CoreInfo),
     .sdk_version = sdk::kVersion,
     .name = "mgs",
-    .version = MGS_CORE_VERSION,
+    // (not here but in the core file's header, which the loader logs: the program stays the same when only the
+    // repository's version changes, and so the save states, which load only in the very program that wrote them)
+    .version = "",
     .save_extension = "_mgs.sav",
     .display_width = kWidth,
     .display_height = kHeight,
